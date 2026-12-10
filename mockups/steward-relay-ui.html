@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steward Relay — UI Mockup</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#ffffff; --panel-2:#fbfbfc;
+    --line:#e4e7ec; --line-2:#eef0f3;
+    --ink:#101828; --ink-2:#475467; --muted:#7b8794;
+    --accent:#2f5ce6; --accent-soft:#eef2fe;
+    --ok:#0e9f6e; --warn:#c27803; --bad:#d92d20; --bad-soft:#fef3f2;
+    --radius:10px; --radius-sm:7px;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);
+    font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  input,textarea,select{font:inherit;color:inherit}
+  ::selection{background:#d7e0fd}
+
+  /* ---------- shell ---------- */
+  .app{display:grid;grid-template-columns:224px 1fr;height:100vh;overflow:hidden}
+
+  .rail{
+    background:var(--panel);border-right:1px solid var(--line);
+    display:flex;flex-direction:column;min-height:0;
+  }
+  .brand{
+    padding:14px 16px;border-bottom:1px solid var(--line-2);
+    display:flex;align-items:center;gap:9px;
+  }
+  .mark{
+    width:22px;height:22px;border-radius:6px;flex:0 0 auto;
+    background:linear-gradient(140deg,#2f5ce6,#6d8df5);
+    display:grid;place-items:center;color:#fff;font-weight:700;font-size:11px;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);
+  }
+  .brand h1{margin:0;font-size:13px;font-weight:650;letter-spacing:-.01em}
+  .brand h1 span{color:var(--muted);font-weight:500}
+
+  .profile{
+    margin:10px;padding:9px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);
+    display:flex;align-items:center;gap:9px;background:var(--panel-2);width:calc(100% - 20px);
+  }
+  .profile:hover{border-color:#d3d8e0}
+  .avatar{
+    width:22px;height:22px;border-radius:5px;background:#dfe4ec;color:#3a4557;
+    display:grid;place-items:center;font-size:10px;font-weight:700;flex:0 0 auto;
+  }
+  .profile .who{min-width:0;text-align:left;flex:1}
+  .profile .who b{display:block;font-size:12px;font-weight:600;line-height:1.25}
+  .profile .who em{display:block;font-style:normal;font-size:10.5px;color:var(--muted);font-family:var(--mono)}
+  .caret{color:var(--muted);font-size:9px}
+
+  .nav{padding:4px 8px 8px;overflow:auto;flex:1;min-height:0}
+  .nav-label{
+    padding:12px 8px 5px;font-size:10px;font-weight:650;letter-spacing:.07em;
+    text-transform:uppercase;color:var(--muted);
+  }
+  .nav button{
+    width:100%;display:flex;align-items:center;gap:9px;padding:6px 9px;border-radius:6px;
+    color:var(--ink-2);font-size:12.5px;text-align:left;margin-bottom:1px;
+  }
+  .nav button:hover{background:#f2f4f7;color:var(--ink)}
+  .nav button[aria-current="true"]{background:var(--accent-soft);color:#1d40ad;font-weight:600}
+  .nav .ico{width:14px;text-align:center;font-size:12px;opacity:.75;flex:0 0 auto}
+  .nav .count{
+    margin-left:auto;background:#e8ebf1;color:#48546b;border-radius:20px;
+    padding:0 6px;font-size:10px;font-weight:700;line-height:16px;min-width:17px;text-align:center;
+  }
+  .nav button[aria-current="true"] .count{background:#d7e0fd;color:#1d40ad}
+
+  .rail-foot{padding:10px 14px;border-top:1px solid var(--line-2);font-size:11px;color:var(--muted)}
+  .rail-foot b{color:var(--ok);font-weight:600}
+
+  /* ---------- main ---------- */
+  main{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+
+  .topbar{
+    height:46px;flex:0 0 auto;background:var(--panel);border-bottom:1px solid var(--line);
+    display:flex;align-items:center;gap:12px;padding:0 14px;
+  }
+  .topbar h2{margin:0;font-size:13.5px;font-weight:650;letter-spacing:-.01em}
+  .topbar .sub{color:var(--muted);font-size:11.5px}
+  .spacer{flex:1}
+  .chip{
+    display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:20px;
+    font-size:10.5px;font-weight:600;border:1px solid transparent;white-space:nowrap;
+  }
+  .chip.ok{background:#e7f7f0;color:#0a7a54;border-color:#c6ecdc}
+  .chip.warn{background:#fdf6e3;color:#8a5a00;border-color:#f4e4bc}
+  .chip.bad{background:var(--bad-soft);color:#a81c14;border-color:#f9d7d3}
+  .chip.neutral{background:#f2f4f7;color:#4a5568;border-color:#e4e7ec}
+  .chip.info{background:var(--accent-soft);color:#1d40ad;border-color:#d5dffb}
+
+  .btn{
+    padding:5px 11px;border-radius:6px;border:1px solid var(--line);
+    background:var(--panel);font-size:12px;font-weight:550;color:var(--ink-2);
+  }
+  .btn:hover{background:#f7f8fa;border-color:#d3d8e0}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{background:#274ecb}
+  .btn.sm{padding:3px 8px;font-size:11px}
+  .btn[disabled]{opacity:.45;cursor:not-allowed}
+
+  .view{display:none;flex:1;min-height:0;overflow:hidden}
+  .view[data-active="true"]{display:flex;flex-direction:column}
+  .view.scrolly[data-active="true"]{display:block;overflow:auto;padding:18px 20px 40px}
+
+  /* ---------- inbox ---------- */
+  .inbox{display:grid;grid-template-columns:302px 1fr;flex:1;min-height:0}
+
+  .list{border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+  .list-head{padding:9px 12px;border-bottom:1px solid var(--line-2);display:flex;gap:7px;align-items:center}
+  .search{
+    flex:1;display:flex;align-items:center;gap:6px;background:#f4f5f7;border:1px solid var(--line);
+    border-radius:6px;padding:4px 8px;color:var(--muted);font-size:11.5px;
+  }
+  .search input{border:0;background:none;outline:none;flex:1;font-size:11.5px;color:var(--ink)}
+  .filter{
+    padding:4px 8px;border-radius:6px;border:1px solid var(--line);font-size:11px;
+    color:var(--ink-2);background:var(--panel);font-weight:550;
+  }
+  .filter[aria-pressed="true"]{background:var(--accent-soft);border-color:#d5dffb;color:#1d40ad}
+
+  .convs{overflow:auto;flex:1;min-height:0}
+  .conv{
+    display:grid;grid-template-columns:26px 1fr auto;gap:9px;align-items:start;
+    padding:9px 12px;border-bottom:1px solid var(--line-2);cursor:pointer;position:relative;
+  }
+  .conv:hover{background:#fafbfc}
+  .conv[aria-selected="true"]{background:var(--accent-soft)}
+  .conv[aria-selected="true"]::before{
+    content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--accent);
+  }
+  .pfp{
+    width:26px;height:26px;border-radius:7px;display:grid;place-items:center;
+    font-size:10.5px;font-weight:700;color:#334155;background:#e6eaf0;flex:0 0 auto;
+  }
+  .conv .mid{min-width:0}
+  .conv .nm{display:flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;line-height:1.3}
+  .conv .nm .ch{font-size:9px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;color:var(--muted)}
+  .conv .pv{
+    font-size:11.5px;color:var(--ink-2);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;margin-top:1px;
+  }
+  .conv .rt{text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+  .conv .tm{font-size:10px;color:var(--muted);white-space:nowrap}
+  .unread{
+    background:var(--accent);color:#fff;border-radius:20px;font-size:9.5px;font-weight:700;
+    line-height:15px;padding:0 5px;min-width:16px;text-align:center;
+  }
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--bad)}
+
+  /* thread */
+  .thread{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--panel-2)}
+  .thead{
+    padding:9px 16px;border-bottom:1px solid var(--line);background:var(--panel);
+    display:flex;align-items:center;gap:10px;flex:0 0 auto;
+  }
+  .thead .who b{display:block;font-size:13px;font-weight:650;line-height:1.25}
+  .thead .who em{
+    font-style:normal;display:block;font-size:11px;color:var(--muted);font-family:var(--mono);
+  }
+  .banner{
+    display:flex;align-items:center;gap:9px;padding:7px 16px;
+    background:#fdf6e3;border-bottom:1px solid #f4e4bc;color:#7a5000;font-size:11.5px;
+  }
+  .banner b{font-weight:650}
+  .banner .btn{margin-left:auto;background:#fff;border-color:#e8d9b0;color:#7a5000}
+
+  .msgs{flex:1;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-height:0}
+  .day{align-self:center;font-size:10px;font-weight:600;color:var(--muted);background:#eceff3;padding:2px 9px;border-radius:20px}
+  .msg{display:flex;flex-direction:column;max-width:min(560px,78%)}
+  .msg.out{align-self:flex-end;align-items:flex-end}
+  .msg.in{align-self:flex-start;align-items:flex-start}
+  .bubble{
+    padding:8px 11px;border-radius:11px;font-size:12.5px;line-height:1.45;
+    box-shadow:0 1px 1px rgba(16,24,40,.04);
+  }
+  .msg.in .bubble{background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}
+  .msg.out .bubble{background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+  .meta{
+    display:flex;align-items:center;gap:6px;margin-top:3px;
+    font-size:10px;color:var(--muted);font-family:var(--mono);
+  }
+  .st{display:inline-flex;align-items:center;gap:3px;font-weight:650;letter-spacing:.02em}
+  .st.queued{color:#8a5a00}
+  .st.sent{color:#4a5568}
+  .st.delivered{color:#0a7a54}
+  .st.read{color:var(--accent)}
+  .st.failed{color:var(--bad)}
+  .ticks{letter-spacing:-2px;font-size:11px}
+
+  .composer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14px 12px;flex:0 0 auto}
+  .caprow{display:flex;align-items:center;gap:7px;margin-bottom:7px;flex-wrap:wrap}
+  .cap{
+    display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted);
+    border:1px solid var(--line);border-radius:20px;padding:2px 8px;background:var(--panel);
+  }
+  .cap.on{color:#0a7a54;border-color:#c6ecdc;background:#f2fbf7}
+  .cap.off{opacity:.55;text-decoration:line-through}
+  .window{
+    display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:650;
+    color:#8a5a00;background:#fdf6e3;border:1px solid #f4e4bc;border-radius:20px;padding:2px 9px;
+    font-family:var(--mono);
+  }
+  .box{
+    border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel);
+    display:flex;align-items:flex-end;gap:8px;
+  }
+  .box:focus-within{border-color:#b9c6ee;box-shadow:0 0 0 3px rgba(47,92,230,.09)}
+  .box textarea{
+    flex:1;border:0;outline:none;resize:none;min-height:38px;max-height:120px;
+    font-size:12.5px;line-height:1.5;background:none;
+  }
+  .box .tools{display:flex;gap:3px;align-items:center}
+  .iconbtn{
+    width:26px;height:26px;border-radius:6px;display:grid;place-items:center;
+    color:var(--muted);font-size:13px;
+  }
+  .iconbtn:hover{background:#f2f4f7;color:var(--ink-2)}
+  .hint{font-size:10.5px;color:var(--muted);margin-top:6px;display:flex;gap:12px}
+
+  /* ---------- generic panels ---------- */
+  .page{max-width:1180px;margin:0 auto}
+  .page h3{margin:0 0 3px;font-size:15px;font-weight:650;letter-spacing:-.01em}
+  .page .lede{color:var(--ink-2);font-size:12.5px;margin:0 0 16px;max-width:70ch}
+  .cards{display:grid;gap:12px}
+  .cards.c2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+  .cards.c3{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:14px;min-width:0;
+  }
+  .card h4{margin:0 0 10px;font-size:12px;font-weight:650;color:var(--ink)}
+  .card h4 .r{float:right;font-weight:500;color:var(--muted);font-size:11px}
+  .kpi{font-size:23px;font-weight:680;letter-spacing:-.02em;line-height:1.15}
+  .kpi small{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:0}
+  .delta{font-size:11px;font-weight:650;margin-top:2px}
+  .delta.up{color:var(--ok)} .delta.down{color:var(--bad)}
+
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{
+    text-align:left;font-size:10px;font-weight:650;text-transform:uppercase;letter-spacing:.06em;
+    color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line);
+  }
+  td{padding:7px 8px;border-bottom:1px solid var(--line-2);vertical-align:middle}
+  tr:last-child td{border-bottom:0}
+  td.mono,.mono{font-family:var(--mono);font-size:11px;color:var(--ink-2)}
+
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--panel)}
+  .seg button{padding:4px 10px;font-size:11px;color:var(--ink-2);font-weight:550}
+  .seg button[aria-pressed="true"]{background:var(--accent-soft);color:#1d40ad;font-weight:650}
+
+  .bar{height:6px;border-radius:20px;background:#eceff3;overflow:hidden;display:flex}
+  .bar i{display:block;height:100%}
+  .bar .p1{background:var(--ok)} .bar .p2{background:#f0b429} .bar .p3{background:var(--bad)}
+
+  .acct{display:flex;align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid var(--line-2)}
+  .acct:last-child{border-bottom:0}
+  .acct .info{flex:1;min-width:0}
+  .acct .info b{display:block;font-size:12px;font-weight:600}
+  .acct .info em{font-style:normal;font-size:10.5px;color:var(--muted);font-family:var(--mono)}
+  .checkbox{
+    width:15px;height:15px;border-radius:4px;border:1.5px solid #cfd5df;background:#fff;
+    display:grid;place-items:center;color:#fff;font-size:9px;flex:0 0 auto;
+  }
+  .checkbox[aria-checked="true"]{background:var(--accent);border-color:var(--accent)}
+  .checkbox.off{background:#f2f4f7;border-color:#e4e7ec;color:transparent}
+
+  .leg{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:7px;margin-bottom:6px;background:var(--panel-2)}
+  .leg .l{display:flex;align-items:center;gap:8px;min-width:0}
+  .leg .l b{font-size:12px;font-weight:600}
+  .leg .l em{font-style:normal;font-size:10.5px;color:var(--muted);font-family:var(--mono);display:block}
+
+  .chart{width:100%;height:96px;display:block}
+  .legend{display:flex;gap:12px;font-size:10.5px;color:var(--muted);margin-top:6px}
+
+  /* flow diagram */
+  .flow{
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px;overflow:auto;
+  }
+  .flow svg{display:block;margin:0 auto;max-width:100%;height:auto}
+  .flow-note{font-size:11.5px;color:var(--ink-2);margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)}
+
+  .doc-list{display:grid;gap:0}
+  .doc-list a{
+    display:flex;gap:10px;align-items:baseline;padding:9px 2px;border-bottom:1px solid var(--line-2);
+    color:var(--ink);text-decoration:none;
+  }
+  .doc-list a:hover{color:var(--accent)}
+  .doc-list .n{font-family:var(--mono);font-size:11px;color:var(--muted);width:16px;flex:0 0 auto}
+  .doc-list .d{font-size:11.5px;color:var(--muted)}
+
+  .rb{display:flex;align-items:center;gap:8px}
+  .rb .ico{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;font-size:10px;font-weight:700;color:#fff;flex:0 0 auto}
+  .rb.tg .ico{background:#2aabee} .rb.sl .ico{background:#4a154b} .rb.wa .ico{background:#25d366}
+  .rb.ig .ico{background:#c13584} .rb.fb .ico{background:#1877f2} .rb.xs .ico{background:#111}
+
+  .foot{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
+
+  @media (max-width:1000px){
+    .app{grid-template-columns:64px}
+    .brand h1,.profile .who,.nav-label,.nav button span:not(.ico):not(.count),.rail-foot{display:none}
+    .profile{padding:8px;justify-content:center}
+    .nav button{justify-content:center;padding:8px}
+    .inbox{grid-template-columns:1fr}
+    .thread{display:none}
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <!-- ============ rail ============ -->
+  <aside class="rail">
+    <div class="brand">
+      <div class="mark">SR</div>
+      <h1>Steward <span>Relay</span></h1>
+    </div>
+
+    <button class="profile" title="Switch profile">
+      <div class="avatar">AC</div>
+      <div class="who">
+        <b>Acme Corp</b>
+        <em>cus_8f3a2</em>
+      </div>
+      <span class="caret">▾</span>
+    </button>
+
+    <nav class="nav" id="nav">
+      <div class="nav-label">Operate</div>
+      <button data-go="inbox" aria-current="true"><span class="ico">◱</span><span>Inbox</span><span class="count">7</span></button>
+      <button data-go="publish"><span class="ico">✎</span><span>Publish</span></button>
+      <button data-go="analytics"><span class="ico">◔</span><span>Analytics</span></button>
+
+      <div class="nav-label">Manage</div>
+      <button data-go="channels"><span class="ico">⚯</span><span>Channels</span><span class="count" style="background:#fdf6e3;color:#8a5a00">1</span></button>
+      <button data-go="events"><span class="ico">≡</span><span>Events</span></button>
+      <button data-go="settings"><span class="ico">⚙</span><span>Settings</span></button>
+
+      <div class="nav-label">Understand</div>
+      <button data-go="flow"><span class="ico">⇄</span><span>How it works</span></button>
+      <button data-go="docs"><span class="ico">▤</span><span>Docs</span></button>
+    </nav>
+
+    <div class="rail-foot"><b>●</b> Ingress healthy · p95 61ms</div>
+  </aside>
+
+  <!-- ============ main ============ -->
+  <main>
+    <div class="topbar">
+      <h2 id="ttl">Inbox</h2>
+      <span class="sub" id="tsub">7 unread across 3 channels</span>
+      <div class="spacer"></div>
+      <span class="chip ok">● All channels up</span>
+      <button class="btn sm">Sync</button>
+      <button class="btn sm primary">New message</button>
+    </div>
+
+    <!-- ---------- INBOX ---------- -->
+    <section class="view" data-view="inbox" data-active="true">
+      <div class="inbox">
+        <div class="list">
+          <div class="list-head">
+            <div class="search"><span>⌕</span><input placeholder="Search conversations" aria-label="Search conversations"></div>
+            <button class="filter" aria-pressed="true">Unread</button>
+          </div>
+          <div class="convs" id="convs"></div>
+        </div>
+
+        <div class="thread">
+          <div class="thead">
+            <div class="pfp" style="width:30px;height:30px;border-radius:8px">JD</div>
+            <div class="who">
+              <b>Jane Doe</b>
+              <em id="thSub">WhatsApp · +1 310 •• 4471</em>
+            </div>
+            <div class="spacer"></div>
+            <span class="chip neutral">WhatsApp</span>
+            <button class="btn sm">Mark read</button>
+            <button class="btn sm">⋯</button>
+          </div>
+
+          <div class="banner" id="banner">
+            <span>⚠</span>
+            <span><b>Slack (#support)</b> needs reconnecting — messages are not syncing. Last successful send 2h ago.</span>
+            <button class="btn sm">Reconnect</button>
+          </div>
+
+          <div class="msgs" id="msgs"></div>
+
+          <div class="composer">
+            <div class="caprow" id="caps"></div>
+            <div class="box">
+              <textarea id="draft" placeholder="Write a reply…" rows="1"></textarea>
+              <div class="tools">
+                <button class="iconbtn" title="Attach (supported by this channel)">📎</button>
+                <button class="iconbtn" title="Typing indicator">💬</button>
+                <button class="btn primary" id="sendBtn">Send</button>
+              </div>
+            </div>
+            <div class="hint">
+              <span>⏎ send · ⇧⏎ newline</span>
+              <span id="capNote">Capabilities rendered from <span class="mono">GET /v1/capabilities</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- PUBLISH ---------- -->
+    <section class="view scrolly" data-view="publish">
+      <div class="page">
+        <h3>Publish</h3>
+        <p class="lede">One composer action, one post header, N independent legs. A leg that fails never rolls back the others — the result is <b>partial</b>, and that's a normal outcome.</p>
+
+        <div class="cards c2">
+          <div class="card">
+            <h4>Content</h4>
+            <div class="box" style="display:block">
+              <textarea style="width:100%;min-height:96px" placeholder="What do you want to say?">Big news coming Friday. Here's what changed and why it matters for your team.</textarea>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
+              <button class="btn sm">＋ Media</button>
+              <span class="chip neutral">1 image · 248 KB</span>
+              <span class="spacer"></span>
+              <span class="chip info">uploaded once</span>
+            </div>
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+              <div style="font-size:11px;font-weight:650;color:var(--ink-2);margin-bottom:6px">Schedule</div>
+              <div class="seg" id="modeSeg">
+                <button aria-pressed="true">Publish now</button>
+                <button aria-pressed="false">Next queue slot</button>
+                <button aria-pressed="false">Exact time</button>
+                <button aria-pressed="false">Draft</button>
+              </div>
+              <div style="font-size:11px;color:var(--muted);margin-top:7px" id="modeNote">Dispatches immediately to every selected account.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h4>Accounts <span class="r">active only · capability-filtered</span></h4>
+            <div class="acct">
+              <div class="checkbox" aria-checked="true">✓</div>
+              <div class="rb wa"><div class="ico">W</div><div class="info"><b>Acme Support</b><em>whatsapp · +1 202 •• 5510</em></div></div>
+              <span class="chip ok">active</span>
+            </div>
+            <div class="acct">
+              <div class="checkbox" aria-checked="true">✓</div>
+              <div class="rb tg"><div class="ico">T</div><div class="info"><b>@acme_announce</b><em>telegram · channel</em></div></div>
+              <span class="chip ok">active</span>
+            </div>
+            <div class="acct">
+              <div class="checkbox off" aria-checked="false"></div>
+              <div class="rb sl"><div class="ico">S</div><div class="info"><b>#social</b><em>slack · acme.slack.com</em></div></div>
+              <span class="chip warn">needs reconnect</span>
+            </div>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:10px">A disconnected account is listed and disabled with its reason — never hidden.</div>
+            <div style="display:flex;gap:8px;margin-top:14px">
+              <button class="btn primary" style="flex:1">Publish to 2 accounts</button>
+              <button class="btn">Preview</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h4>Last post · <span class="mono">post_0142</span> <span class="r"><span class="chip warn">partial</span></span></h4>
+          <div class="leg">
+            <div class="l"><div class="rb wa"><div class="ico">W</div><div><b>Acme Support</b><em>whatsapp</em></div></div></div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="chip ok">published</span>
+              <a href="#" class="mono" style="color:var(--accent);text-decoration:none">view post ↗</a>
+            </div>
+          </div>
+          <div class="leg" style="border-color:#f9d7d3;background:#fffafa">
+            <div class="l"><div class="rb tg"><div class="ico">T</div><div><b>@acme_announce</b><em>telegram</em></div></div></div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="chip bad">failed · media too large</span>
+              <button class="btn sm">Retry this leg</button>
+            </div>
+          </div>
+          <div style="font-size:10.5px;color:var(--muted);margin-top:8px">Post status is <b>derived</b>: all legs ok → published · some → partial · none → failed. Retry targets only the failed leg.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- ANALYTICS ---------- -->
+    <section class="view scrolly" data-view="analytics">
+      <div class="page">
+        <h3>Analytics</h3>
+        <p class="lede">Served from Relay's own store, never a live platform read. Every panel carries a timestamp — a simulator that hides staleness is a simulator that lies.</p>
+
+        <div class="card" style="display:flex;align-items:center;gap:12px;padding:9px 14px;margin-bottom:12px">
+          <span class="chip info">data as of 08 Dec 2026, 10:10 UTC</span>
+          <span style="font-size:11.5px;color:var(--ink-2)">Hot window syncs hourly · followers daily</span>
+          <div class="spacer"></div>
+          <span class="seg" id="attrSeg">
+            <button aria-pressed="false">What I published</button>
+            <button aria-pressed="true">Engagement received</button>
+          </span>
+        </div>
+
+        <div class="cards c3">
+          <div class="card">
+            <h4>Impressions</h4>
+            <div class="kpi">5,400</div>
+            <div class="delta up">▲ 12.5% vs previous period</div>
+          </div>
+          <div class="card">
+            <h4>Engagement rate</h4>
+            <div class="kpi">7.48<small>%</small></div>
+            <div class="delta up">▲ 0.04 pts</div>
+          </div>
+          <div class="card">
+            <h4>Followers</h4>
+            <div class="kpi">12,840</div>
+            <div class="delta up">▲ 96 gained</div>
+          </div>
+          <div class="card">
+            <h4>Reach <span class="r"><span class="chip warn">pending</span></span></h4>
+            <div class="kpi" style="color:var(--muted)">—</div>
+            <div class="delta" style="color:var(--muted)">Waiting on sync, not zero</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h4>Daily engagement <span class="r">attribution = received</span></h4>
+          <svg class="chart" viewBox="0 0 600 96" preserveAspectRatio="none" aria-label="Daily engagement trend">
+            <defs>
+              <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#2f5ce6" stop-opacity=".22"/>
+                <stop offset="100%" stop-color="#2f5ce6" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <polyline fill="none" stroke="#dfe4ec" stroke-width="1" points="0,78 600,78"/>
+            <polygon fill="url(#g1)" points="0,64 45,58 90,66 135,44 180,50 225,38 270,46 315,30 360,36 405,22 450,28 495,18 540,26 585,16 600,20 600,96 0,96"/>
+            <polyline fill="none" stroke="#2f5ce6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"
+              points="0,64 45,58 90,66 135,44 180,50 225,38 270,46 315,30 360,36 405,22 450,28 495,18 540,26 585,16 600,20"/>
+          </svg>
+          <div class="legend"><span>● likes, comments, shares, saves by day received</span><span>last 14 days</span></div>
+        </div>
+
+        <div class="cards c2" style="margin-top:12px">
+          <div class="card">
+            <h4>Top posts</h4>
+            <table>
+              <thead><tr><th>Post</th><th>Platform</th><th>Impr.</th><th>Likes</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">post_0138</td><td>whatsapp</td><td>3,100</td><td>210</td></tr>
+                <tr><td class="mono">post_0131</td><td>telegram</td><td>1,880</td><td>142</td></tr>
+                <tr><td class="mono">post_0129</td><td>whatsapp</td><td>1,120</td><td>88</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h4>Sync status <span class="r">per account</span></h4>
+            <div class="acct"><div class="rb wa"><div class="ico">W</div><div class="info"><b>Acme Support</b><em>whatsapp</em></div></div><span class="chip ok">synced</span></div>
+            <div class="acct"><div class="rb tg"><div class="ico">T</div><div class="info"><b>@acme_announce</b><em>telegram</em></div></div><span class="chip ok">synced</span></div>
+            <div class="acct"><div class="rb sl"><div class="ico">S</div><div class="info"><b>#social</b><em>slack</em></div></div><span class="chip bad">unavailable</span></div>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:8px">A pending platform renders a spinner, never a zero. A zero is an assertion.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- CHANNELS ---------- -->
+    <section class="view scrolly" data-view="channels">
+      <div class="page">
+        <h3>Channels</h3>
+        <p class="lede">Relay holds every credential; Steward sees an account, never a token. Health is verified by sweep, never assumed.</p>
+
+        <div class="cards c3">
+          <div class="card">
+            <h4><div class="rb wa"><div class="ico">W</div><div>WhatsApp</div></div> <span class="r"><span class="chip ok">active</span></span></h4>
+            <div class="mono" style="color:var(--muted);margin-bottom:8px">+1 202 •• 5510</div>
+            <table>
+              <tbody>
+                <tr><td style="color:var(--muted)">Token valid</td><td style="text-align:right"><span class="chip ok">yes</span></td></tr>
+                <tr><td style="color:var(--muted)">Can send</td><td style="text-align:right"><span class="chip ok">yes</span></td></tr>
+                <tr><td style="color:var(--muted)">Reply window</td><td style="text-align:right" class="mono">24 h</td></tr>
+                <tr><td style="color:var(--muted)">Last send</td><td style="text-align:right" class="mono">4m ago</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;gap:7px;margin-top:12px"><button class="btn sm">Reconnect</button><button class="btn sm">Disconnect</button></div>
+          </div>
+
+          <div class="card">
+            <h4><div class="rb tg"><div class="ico">T</div><div>Telegram</div></div> <span class="r"><span class="chip ok">active</span></span></h4>
+            <div class="mono" style="color:var(--muted);margin-bottom:8px">@acme_announce</div>
+            <table>
+              <tbody>
+                <tr><td style="color:var(--muted)">Token valid</td><td style="text-align:right"><span class="chip ok">yes</span></td></tr>
+                <tr><td style="color:var(--muted)">Can send</td><td style="text-align:right"><span class="chip ok">yes</span></td></tr>
+                <tr><td style="color:var(--muted)">Read receipts</td><td style="text-align:right"><span class="chip neutral">not exposed</span></td></tr>
+                <tr><td style="color:var(--muted)">Last send</td><td style="text-align:right" class="mono">1h ago</td></tr>
+              </tbody>
+            </table>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:10px">Telegram does not expose read receipts — the UI explains this once, rather than promising "Seen".</div>
+            <div style="display:flex;gap:7px;margin-top:12px"><button class="btn sm">Reconnect</button><button class="btn sm">Disconnect</button></div>
+          </div>
+
+          <div class="card" style="border-color:#f9d7d3">
+            <h4><div class="rb sl"><div class="ico">S</div><div>Slack</div></div> <span class="r"><span class="chip warn">needs reconnect</span></span></h4>
+            <div class="mono" style="color:var(--muted);margin-bottom:8px">acme.slack.com · #support</div>
+            <table>
+              <tbody>
+                <tr><td style="color:var(--muted)">Token valid</td><td style="text-align:right"><span class="chip bad">no</span></td></tr>
+                <tr><td style="color:var(--muted)">Can send</td><td style="text-align:right"><span class="chip bad">no</span></td></tr>
+                <tr><td style="color:var(--muted)">Scope</td><td style="text-align:right" class="mono">DMs + @mentions</td></tr>
+                <tr><td style="color:var(--muted)">Last send</td><td style="text-align:right" class="mono">2h ago</td></tr>
+              </tbody>
+            </table>
+            <div style="font-size:10.5px;color:#a81c14;margin-top:10px">Socket mode token revoked at 08:12 UTC. 3 scheduled posts target only this account.</div>
+            <div style="display:flex;gap:7px;margin-top:12px"><button class="btn sm primary">Reconnect Slack</button><button class="btn sm">Disconnect</button></div>
+          </div>
+
+          <div class="card" style="opacity:.62;border-style:dashed">
+            <h4><div class="rb ig"><div class="ico">i</div><div>iMessage</div></div> <span class="r"><span class="chip neutral">not supported</span></span></h4>
+            <div style="font-size:11.5px;color:var(--ink-2)">No public API. Deliberately deferred — the adapter seam stays swappable, so adding it later is an adapter, not a redesign.</div>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:10px">Listed as <b>not supported</b>, never "coming soon".</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- EVENTS ---------- -->
+    <section class="view scrolly" data-view="events">
+      <div class="page">
+        <h3>Events</h3>
+        <p class="lede">Ingress verifies, dedupes, enqueues and acks — nothing else. Everything downstream is a worker applying an event it can safely re-run.</p>
+
+        <div class="cards c3" style="margin-bottom:12px">
+          <div class="card"><h4>Ingress p95</h4><div class="kpi">61<small>ms</small></div><div class="delta up">target &lt; 150ms</div></div>
+          <div class="card"><h4>Apply lag p95</h4><div class="kpi">0.9<small>s</small></div><div class="delta up">target &lt; 3s</div></div>
+          <div class="card"><h4>Dead letters</h4><div class="kpi" style="color:var(--warn)">2</div><div class="delta" style="color:var(--muted)">replay before 30d expiry</div></div>
+        </div>
+
+        <div class="card">
+          <h4>Delivery log <span class="r">last 200</span></h4>
+          <table>
+            <thead><tr><th>Event</th><th>Provider event id</th><th>Account</th><th>Received</th><th>Applied</th><th>Result</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">message.received</td><td class="mono">evt_5f8e2a1c</td><td>whatsapp</td><td class="mono">10:41:02</td><td class="mono">10:41:03</td><td><span class="chip ok">applied</span></td></tr>
+              <tr><td class="mono">message.status_changed</td><td class="mono">evt_5f8e2a0b</td><td>whatsapp</td><td class="mono">10:40:55</td><td class="mono">10:40:56</td><td><span class="chip ok">applied</span></td></tr>
+              <tr><td class="mono">message.received</td><td class="mono">evt_5f8e29f4</td><td>telegram</td><td class="mono">10:39:18</td><td class="mono">—</td><td><span class="chip warn">retrying (2/5)</span></td></tr>
+              <tr><td class="mono">message.received</td><td class="mono">evt_5f8e29f4</td><td>telegram</td><td class="mono">10:39:18</td><td class="mono">—</td><td><span class="chip neutral">duplicate · acked</span></td></tr>
+              <tr><td class="mono">post.platform.failed</td><td class="mono">evt_5f8e28a1</td><td>telegram</td><td class="mono">10:31:44</td><td class="mono">10:31:45</td><td><span class="chip ok">applied</span></td></tr>
+              <tr><td class="mono">account.disconnected</td><td class="mono">evt_5f8e2702</td><td>slack</td><td class="mono">08:12:09</td><td class="mono">08:12:10</td><td><span class="chip bad">applied · needs reconnect</span></td></tr>
+              <tr><td class="mono">message.received</td><td class="mono">evt_5f8e26b0</td><td>telegram</td><td class="mono">07:58:31</td><td class="mono">—</td><td><span class="chip bad">dead letter</span></td></tr>
+            </tbody>
+          </table>
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <button class="btn sm">Replay dead letters (2)</button>
+            <button class="btn sm">Export redacted payloads</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h4>How an inbound event is handled</h4>
+          <div class="mono" style="font-size:11.5px;line-height:2;color:var(--ink-2)">
+            1 · raw body read, signature verified <span style="color:var(--ok)">before</span> parse<br>
+            2 · row inserted keyed on provider event id → conflict means <span style="color:var(--accent)">duplicate:true, no work</span><br>
+            3 · enqueue apply job · respond <span style="color:var(--ok)">2xx within 150ms</span><br>
+            4 · worker parses to our vocabulary, upserts conversation + message<br>
+            5 · failure releases the row for retry; poison payload dead-letters
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- FLOW ---------- -->
+    <section class="view scrolly" data-view="flow">
+      <div class="page">
+        <h3>How Relay works</h3>
+        <p class="lede">Steward sends by API call and receives by webhook. Relay is the only thing that ever talks to a platform — in either direction.</p>
+
+        <div class="flow">
+          <svg viewBox="0 0 880 420" width="100%" role="img" aria-label="Architecture flow: Steward, Relay and platforms">
+            <defs>
+              <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#8c97a8"/>
+              </marker>
+              <marker id="arb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#2f5ce6"/>
+              </marker>
+            </defs>
+            <style>
+              .bx{fill:#fff;stroke:#e4e7ec;stroke-width:1.2;rx:10}
+              .bx-hi{fill:#f6f8ff;stroke:#c9d5f7;stroke-width:1.3}
+              .lbl{font:600 11.5px -apple-system,"Segoe UI",sans-serif;fill:#101828}
+              .sub{font:10px ui-monospace,monospace;fill:#7b8794}
+              .tick{font:10px -apple-system,"Segoe UI",sans-serif;fill:#475467}
+              .ln{stroke:#8c97a8;stroke-width:1.4;fill:none}
+              .lnb{stroke:#2f5ce6;stroke-width:1.8;fill:none}
+            </style>
+
+            <!-- Steward -->
+            <rect class="bx" x="24" y="132" width="176" height="150" rx="10"/>
+            <text class="lbl" x="40" y="156">Steward</text>
+            <text class="sub" x="40" y="172">channels · composer</text>
+            <rect x="40" y="186" width="144" height="34" rx="6" fill="#f7f8fa" stroke="#eef0f3"/>
+            <text class="tick" x="50" y="207">Inbox · Publish</text>
+            <rect x="40" y="228" width="144" height="34" rx="6" fill="#f7f8fa" stroke="#eef0f3"/>
+            <text class="tick" x="50" y="249">Auth · customers</text>
+
+            <!-- Relay -->
+            <rect class="bx-hi" x="286" y="96" width="308" height="222" rx="10"/>
+            <text class="lbl" x="302" y="120">Steward Relay</text>
+            <text class="sub" x="302" y="136">holds every credential</text>
+
+            <rect x="302" y="150" width="132" height="42" rx="7" fill="#fff" stroke="#c9d5f7"/>
+            <text class="tick" x="312" y="168">API /v1</text>
+            <text class="sub" x="312" y="182">tenant · idempotency</text>
+
+            <rect x="446" y="150" width="132" height="42" rx="7" fill="#fff" stroke="#c9d5f7"/>
+            <text class="tick" x="456" y="168">Ingress</text>
+            <text class="sub" x="456" y="182">verify · dedupe</text>
+
+            <rect x="302" y="204" width="276" height="42" rx="7" fill="#fff" stroke="#e4e7ec"/>
+            <text class="tick" x="312" y="222">Workers · queue</text>
+            <text class="sub" x="312" y="236">apply · send · dispatch · sync</text>
+
+            <rect x="302" y="258" width="276" height="42" rx="7" fill="#fff" stroke="#e4e7ec"/>
+            <text class="tick" x="312" y="276">Adapters</text>
+            <text class="sub" x="312" y="290">telegram · slack · whatsapp</text>
+
+            <!-- Platforms -->
+            <rect class="bx" x="682" y="96" width="174" height="222" rx="10"/>
+            <text class="lbl" x="698" y="120">Platforms</text>
+            <text class="sub" x="698" y="136">Telegram · Slack · WhatsApp</text>
+            <rect x="698" y="150" width="142" height="30" rx="6" fill="#f7f8fa" stroke="#eef0f3"/>
+            <text class="tick" x="708" y="169">Send API</text>
+            <rect x="698" y="188" width="142" height="30" rx="6" fill="#f7f8fa" stroke="#eef0f3"/>
+            <text class="tick" x="708" y="207">Webhooks</text>
+            <rect x="698" y="226" width="142" height="52" rx="6" fill="#f7f8fa" stroke="#eef0f3"/>
+            <text class="tick" x="708" y="246">End recipients</text>
+            <text class="sub" x="708" y="262">the actual people</text>
+
+            <!-- send path (Steward -> Relay -> Platform) -->
+            <path class="lnb" d="M200 168 L286 168" marker-end="url(#arb)"/>
+            <text class="tick" x="206" y="160" fill="#2f5ce6">POST /v1/…</text>
+
+            <path class="lnb" d="M434 168 L446 168" marker-end="url(#arb)"/>
+
+            <path class="lnb" d="M594 279 L638 279 L638 165 L682 165" marker-end="url(#arb)"/>
+            <text class="tick" x="600" y="300" fill="#2f5ce6">adapter.send()</text>
+
+            <!-- inbound path (Platform -> Relay -> Steward) -->
+            <path class="ln" d="M682 203 L638 203 L638 171 L594 171" marker-end="url(#ar)"/>
+            <text class="tick" x="600" y="196">webhook</text>
+
+            <path class="ln" d="M446 192 L446 204" marker-end="url(#ar)"/>
+
+            <path class="ln" d="M286 192 L200 192" marker-end="url(#ar)"/>
+            <text class="tick" x="206" y="212">signed RelayEvent</text>
+
+            <!-- labels -->
+            <text class="tick" x="24" y="308" fill="#7b8794">Steward never holds a platform credential and never calls a platform.</text>
+            <text class="tick" x="24" y="326" fill="#7b8794">Accepted ≠ delivered: 2xx means queued; truth arrives as an event.</text>
+            <text class="tick" x="24" y="344" fill="#7b8794">Ambiguous 5xx → reconcile before retry, always with the same idempotency key.</text>
+          </svg>
+
+          <div class="flow-note">
+            <b>Outbound:</b> Steward calls Relay's API → tenant check → placeholder row → worker → adapter → platform.
+            <br>
+            <b>Inbound:</b> platform → Relay ingress (verify, dedupe, ack in &lt;150ms) → worker applies → Relay emits a signed event to Steward.
+          </div>
+        </div>
+
+        <div class="cards c2" style="margin-top:14px">
+          <div class="card">
+            <h4>Who owns what</h4>
+            <table>
+              <thead><tr><th>Thing</th><th>Steward</th><th>Relay</th></tr></thead>
+              <tbody>
+                <tr><td>End-customer record</td><td><span class="chip info">owns</span></td><td>mirrors as profile</td></tr>
+                <tr><td>Channel credential</td><td>—</td><td><span class="chip ok">owns</span></td></tr>
+                <tr><td>Conversations</td><td>renders</td><td><span class="chip ok">owns copy</span></td></tr>
+                <tr><td>Post fan-out</td><td>composes</td><td><span class="chip ok">owns legs</span></td></tr>
+                <tr><td>Delivery status</td><td>displays</td><td><span class="chip ok">translates</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h4>What Relay protects, ranked</h4>
+            <div class="mono" style="font-size:11.5px;line-height:1.95;color:var(--ink-2)">
+              1 · a customer-visible send is never duplicated<br>
+              2 · no cross-tenant read or send<br>
+              3 · a credential never leaves the vault<br>
+              4 · acknowledged events are never lost<br>
+              5 · webhooks are authentic before parse<br>
+              6 · status shown is status true
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- SETTINGS ---------- -->
+    <section class="view scrolly" data-view="settings">
+      <div class="page">
+        <h3>Settings</h3>
+        <p class="lede">Keys are hashed at rest and shown once. Retention defaults are a product decision, not an implementation detail.</p>
+        <div class="cards c2">
+          <div class="card">
+            <h4>API keys</h4>
+            <table>
+              <thead><tr><th>Name</th><th>Prefix</th><th>Scope</th><th>Used</th></tr></thead>
+              <tbody>
+                <tr><td>steward-backend</td><td class="mono">sk_live_7f2a</td><td>tenant</td><td class="mono">12s ago</td></tr>
+                <tr><td>acme-readonly</td><td class="mono">sk_live_91bc</td><td>profiles · read</td><td class="mono">2h ago</td></tr>
+              </tbody>
+            </table>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:8px">The plaintext is shown exactly once, at creation. Never again.</div>
+            <button class="btn sm" style="margin-top:10px">Create key</button>
+          </div>
+          <div class="card">
+            <h4>Retention</h4>
+            <table>
+              <tbody>
+                <tr><td style="color:var(--muted)">Message bodies</td><td style="text-align:right">indefinite · <span class="mono">override available</span></td></tr>
+                <tr><td style="color:var(--muted)">Raw payloads</td><td style="text-align:right" class="mono">30 days</td></tr>
+                <tr><td style="color:var(--muted)">Media (temp)</td><td style="text-align:right" class="mono">7 days → durable on use</td></tr>
+                <tr><td style="color:var(--muted)">Zero-retention mode</td><td style="text-align:right"><span class="chip neutral">off</span></td></tr>
+              </tbody>
+            </table>
+            <div style="font-size:10.5px;color:#8a5a00;background:#fdf6e3;border:1px solid #f4e4bc;border-radius:6px;padding:7px 9px;margin-top:10px">
+              Turning on zero-retention means history is unavailable, backfill returns ids only, and the action cannot be undone for data already dropped.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- DOCS ---------- -->
+    <section class="view scrolly" data-view="docs">
+      <div class="page">
+        <h3>Documentation</h3>
+        <p class="lede">One source of truth: zod schemas → OpenAPI 3.1 → both the rendered reference and runtime validation. The docs cannot drift from the handlers.</p>
+        <div class="card">
+          <div class="doc-list">
+            <a href="#"><span class="n">01</span><span><b>Getting started</b><br><span class="d">Create a profile, connect a channel, send your first reply</span></span></a>
+            <a href="#"><span class="n">02</span><span><b>Concepts — tenancy</b><br><span class="d">tenant → profile → account → conversation, and why externalId makes routing free</span></span></a>
+            <a href="#"><span class="n">03</span><span><b>Publishing pipeline</b><br><span class="d">media presign, four modes, per-leg status, velocity at dispatch</span></span></a>
+            <a href="#"><span class="n">04</span><span><b>Inbox pipeline</b><br><span class="d">webhook in, send out, reconcile-before-retry, backfill</span></span></a>
+            <a href="#"><span class="n">05</span><span><b>Analytics freshness</b><br><span class="d">dataAsOf, syncStatus, why a pending platform is a spinner</span></span></a>
+            <a href="#"><span class="n">06</span><span><b>Webhook verification</b><br><span class="d">per channel: Telegram secret token, Slack v0 signature, WhatsApp hub challenge</span></span></a>
+            <a href="#"><span class="n">07</span><span><b>Error catalogue</b><br><span class="d">platform_limitation, provider_unavailable (ambiguous), conflict</span></span></a>
+            <a href="#"><span class="n">08</span><span><b>Adapter capability matrix</b><br><span class="d">the data the composer renders from</span></span></a>
+          </div>
+        </div>
+        <div class="foot">Static mockup · no live data · state is in-memory only. Built from the Steward Relay design documents.</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------------- views ---------------- */
+  var TITLES = {
+    inbox: ["Inbox", "7 unread across 3 channels"],
+    publish: ["Publish", "One composer action, many legs"],
+    analytics: ["Analytics", "Cached, explicitly stale"],
+    channels: ["Channels", "Credentials and health"],
+    events: ["Events", "Ingress and delivery log"],
+    settings: ["Settings", "Keys and retention"],
+    flow: ["How it works", "Steward → Relay → platforms"],
+    docs: ["Documentation", "Generated from the same schemas"]
+  };
+
+  var nav = document.getElementById("nav");
+  var ttl = document.getElementById("ttl");
+  var tsub = document.getElementById("tsub");
+
+  nav.addEventListener("click", function (e) {
+    var btn = e.target.closest("button[data-go]");
+    if (!btn) return;
+    var name = btn.getAttribute("data-go");
+
+    Array.prototype.forEach.call(nav.querySelectorAll("button"), function (b) {
+      b.setAttribute("aria-current", b === btn ? "true" : "false");
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".view"), function (v) {
+      v.setAttribute("data-active", v.getAttribute("data-view") === name ? "true" : "false");
+    });
+
+    var t = TITLES[name] || ["", ""];
+    ttl.textContent = t[0];
+    tsub.textContent = t[1];
+    if (name === "inbox") renderThread();
+  });
+
+  /* ---------------- conversations ---------------- */
+  var CONVS = [
+    {
+      id: "c1", name: "Jane Doe", initials: "JD", channel: "WhatsApp", channelKey: "wa",
+      preview: "Hi, is this still available?", time: "2m", unread: 2,
+      sub: "WhatsApp · +1 310 •• 4471",
+      caps: { typing: true, read: true, edit: true, reactions: true, media: true, window: true },
+      msgs: [
+        { day: "Today" },
+        { dir: "in", text: "Hi, is this still available?", at: "10:38" },
+        { dir: "out", text: "Yes — it is. Want me to hold it for you?", at: "10:39", status: "read" },
+        { dir: "in", text: "That would be great. Can you do delivery on Friday?", at: "10:41" },
+        { dir: "in", text: "Also — does it come with the extended plan?", at: "10:41" }
+      ]
+    },
+    {
+      id: "c2", name: "Acme Support", initials: "AS", channel: "Slack", channelKey: "sl",
+      preview: "Deploy is green, shipping now", time: "1h", unread: 0,
+      sub: "Slack · acme.slack.com · #support",
+      caps: { typing: true, read: true, edit: false, reactions: true, media: true, window: false },
+      msgs: [
+        { day: "Today" },
+        { dir: "in", text: "Deploy is green, shipping now.", at: "09:42" },
+        { dir: "out", text: "Nice. I'll watch the error rate for the next 30 min.", at: "09:44", status: "delivered" }
+      ]
+    },
+    {
+      id: "c3", name: "@acme_announce", initials: "TA", channel: "Telegram", channelKey: "tg",
+      preview: "Friday's post is scheduled for 14:00", time: "3h", unread: 0,
+      sub: "Telegram · @acme_announce · channel",
+      caps: { typing: true, read: false, edit: true, reactions: true, media: true, window: false },
+      msgs: [
+        { day: "Today" },
+        { dir: "out", text: "Friday's post is scheduled for 14:00 UTC.", at: "07:10", status: "sent" },
+        { dir: "in", text: "Got it — thanks.", at: "07:12" }
+      ]
+    },
+    {
+      id: "c4", name: "Priya Raman", initials: "PR", channel: "WhatsApp", channelKey: "wa",
+      preview: "Sending the invoice now", time: "5h", unread: 3,
+      sub: "WhatsApp · +44 77 •• 2210",
+      caps: { typing: true, read: true, edit: true, reactions: true, media: true, window: false },
+      msgs: [
+        { day: "Today" },
+        { dir: "in", text: "Sending the invoice now.", at: "05:20" },
+        { dir: "in", text: "Also, can we move the call to Thursday?", at: "05:21" },
+        { dir: "out", text: "Sure, Thursday 11:00 works.", at: "06:02", status: "delivered" },
+        { dir: "in", text: "Perfect, confirming.", at: "06:10" }
+      ]
+    },
+    {
+      id: "c5", name: "Marcus Webb", initials: "MW", channel: "Telegram", channelKey: "tg",
+      preview: "Can you send the deck?", time: "1d", unread: 2,
+      sub: "Telegram · private chat",
+      caps: { typing: true, read: false, edit: true, reactions: true, media: true, window: false },
+      msgs: [
+        { day: "Yesterday" },
+        { dir: "in", text: "Can you send the deck?", at: "17:40" },
+        { dir: "out", text: "Sending it now as a PDF.", at: "17:52", status: "failed" },
+        { dir: "in", text: "No rush, tomorrow is fine.", at: "18:03" }
+      ]
+    }
+  ];
+
+  var selected = "c1";
+  var convsEl = document.getElementById("convs");
+
+  function convRow(c) {
+    var sel = c.id === selected ? "true" : "false";
+    var unread = c.unread > 0 ? '<span class="unread">' + c.unread + "</span>" : "";
+    return (
+      '<div class="conv" role="option" aria-selected="' + sel + '" data-id="' + c.id + '" tabindex="0">' +
+        '<div class="pfp">' + c.initials + "</div>" +
+        '<div class="mid">' +
+          '<div class="nm">' + c.name + ' <span class="ch">' + c.channel + "</span></div>" +
+          '<div class="pv">' + c.preview + "</div>" +
+        "</div>" +
+        '<div class="rt"><span class="tm">' + c.time + "</span>" + unread + "</div>" +
+      "</div>"
+    );
+  }
+
+  function renderConvs() {
+    convsEl.innerHTML = CONVS.map(convRow).join("");
+  }
+
+  convsEl.addEventListener("click", function (e) {
+    var row = e.target.closest(".conv");
+    if (!row) return;
+    selected = row.getAttribute("data-id");
+    var c = CONVS.find(function (x) { return x.id === selected; });
+    if (c) c.unread = 0;
+    renderConvs();
+    renderThread();
+  });
+
+  /* ---------------- thread ---------------- */
+  var msgsEl = document.getElementById("msgs");
+  var thSub = document.getElementById("thSub");
+  var capsEl = document.getElementById("caps");
+
+  var ST_LABEL = { queued: "queued", sent: "sent", delivered: "delivered", read: "read", failed: "failed" };
+  var ST_ICON = { queued: "◷", sent: "✓", delivered: "✓✓", read: "✓✓", failed: "!" };
+
+  function statusHtml(status) {
+    if (!status) return "";
+    return '<span class="st ' + status + '"><span class="ticks">' + (ST_ICON[status] || "") +
+      "</span>" + (ST_LABEL[status] || status) + "</span>";
+  }
+
+  function renderThread() {
+    var c = CONVS.find(function (x) { return x.id === selected; });
+    if (!c) return;
+
+    thSub.textContent = c.sub;
+    document.querySelector(".thead .pfp").textContent = c.initials;
+    document.querySelector(".thead .who b").textContent = c.name;
+
+    var badge = document.querySelector(".thead .chip.neutral");
+    if (badge) badge.textContent = c.channel;
+
+    /* messages */
+    msgsEl.innerHTML = c.msgs.map(function (m) {
+      if (m.day) return '<div class="day">' + m.day + "</div>";
+      var cls = m.dir === "out" ? "msg out" : "msg in";
+      return (
+        '<div class="' + cls + '">' +
+          '<div class="bubble">' + m.text + "</div>" +
+          '<div class="meta">' + m.at + (m.dir === "out" ? " · " + statusHtml(m.status) : "") + "</div>" +
+        "</div>"
+      );
+    }).join("");
+
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+
+    /* capability chips — the composer renders from data, never a channel name */
+    var caps = [];
+    caps.push('<span class="cap ' + (c.caps.typing ? "on" : "off") + '">typing</span>');
+    caps.push('<span class="cap ' + (c.caps.read ? "on" : "off") + '">read receipts</span>');
+    caps.push('<span class="cap ' + (c.caps.edit ? "on" : "off") + '">edit</span>');
+    caps.push('<span class="cap ' + (c.caps.reactions ? "on" : "off") + '">reactions</span>');
+    caps.push('<span class="cap ' + (c.caps.media ? "on" : "off") + '">media</span>');
+
+    if (c.caps.window) {
+      caps.push('<span class="window">⏱ 24h window · 21h 12m left</span>');
+    } else {
+      caps.push('<span class="cap on" style="color:#4a5568;border-color:#e4e7ec;background:#f7f8fa">no reply window</span>');
+    }
+
+    capsEl.innerHTML = caps.join("");
+
+    /* the read-receipt gap is explained once, not per message */
+    var note = document.getElementById("capNote");
+    note.innerHTML = c.caps.read
+      ? 'Capabilities rendered from <span class="mono">GET /v1/capabilities</span>'
+      : 'This channel does not expose read receipts — that is a platform limit, not a bug.';
+  }
+
+  /* ---------------- composer ---------------- */
+  var draft = document.getElementById("draft");
+  var sendBtn = document.getElementById("sendBtn");
+
+  var FALLBACKS = [
+    "Thanks — I'll confirm shortly.",
+    "Understood. Let me check and come back to you.",
+    "Yes, that works for us."
+  ];
+  var fi = 0;
+
+  function send() {
+    var text = (draft.value || "").trim();
+    if (!text) {
+      text = FALLBACKS[fi % FALLBACKS.length];
+      fi++;
+    }
+    var c = CONVS.find(function (x) { return x.id === selected; });
+    if (!c) return;
+
+    var now = new Date();
+    var at = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+
+    c.msgs.push({ dir: "out", text: text, at: at, status: "queued" });
+    c.preview = text;
+    c.time = "now";
+    draft.value = "";
+    renderConvs();
+    renderThread();
+
+    /* queued -> sent -> delivered, exactly the honest progression */
+    setTimeout(function () {
+      var last = c.msgs[c.msgs.length - 1];
+      if (last && last.status === "queued") { last.status = "sent"; renderThread(); }
+    }, 700);
+    setTimeout(function () {
+      var last = c.msgs[c.msgs.length - 1];
+      if (last && last.status === "sent") { last.status = c.caps.read ? "delivered" : "sent"; renderThread(); }
+    }, 1600);
+    setTimeout(function () {
+      var last = c.msgs[c.msgs.length - 1];
+      if (last && last.status === "delivered" && c.caps.read) { last.status = "read"; renderThread(); }
+    }, 3200);
+  }
+
+  sendBtn.addEventListener("click", send);
+  draft.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+
+  /* ---------------- segmented controls ---------------- */
+  function wireSeg(id, noteFn) {
+    var seg = document.getElementById(id);
+    if (!seg) return;
+    seg.addEventListener("click", function (e) {
+      var b = e.target.closest("button");
+      if (!b) return;
+      Array.prototype.forEach.call(seg.querySelectorAll("button"), function (x) {
+        x.setAttribute("aria-pressed", x === b ? "true" : "false");
+      });
+      if (noteFn) noteFn(b.textContent.trim());
+    });
+  }
+
+  wireSeg("modeSeg", function (label) {
+    var note = document.getElementById("modeNote");
+    var map = {
+      "Publish now": "Dispatches immediately to every selected account.",
+      "Next queue slot": "Placed on the next free slot of this profile's calendar, previewed before submit.",
+      "Exact time": "Requires a date, time and timezone — the resolved instant is stored, so DST cannot move it.",
+      "Draft": "Saved and not dispatched."
+    };
+    note.textContent = map[label] || "";
+  });
+
+  wireSeg("attrSeg");
+
+  /* ---------------- boot ---------------- */
+  renderConvs();
+  renderThread();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+node_modules/
+dist/
+build/
+coverage/
+.next/
+.env
+.env.local
+*.log
+.DS_Store
+
+# local data
+data/
+*.sqlite
+*.sqlite-journal
+
+# current quick-tunnel hostname, written by `npm run tunnel:ingress`
+.public-url
+
+# local tooling: downloaded cloudflared binary + tunnel log
+.tools/
+
+# scratch files
+now()
+tmp-*
+
+# build metadata
+*.tsbuildinfo
+
+# editor / agent tooling
+.commandcode/

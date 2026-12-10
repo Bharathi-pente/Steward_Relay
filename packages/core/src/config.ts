@@ -1,0 +1,107 @@
+import { config as loadEnv } from 'dotenv';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+
+/**
+ * Local development reads the repository-root .env regardless of the working
+ * directory. In a deployed environment the values arrive from the platform's
+ * secret store and no file exists — dotenv then does nothing.
+ */
+const here = path.dirname(fileURLToPath(import.meta.url));
+// packages/core/src → repo root
+const repoRoot = path.resolve(here, '..', '..', '..');
+
+loadEnv({ path: path.join(repoRoot, '.env') });
+loadEnv(); // also honour a .env in the current working directory, if present
+
+/**
+ * Validated at import. A missing or malformed secret throws here, at boot,
+ * rather than on the first webhook where the failure is silent.
+ */
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  REDIS_URL: z.string().min(1, 'REDIS_URL is required'),
+
+  S3_ENDPOINT: z.string().url().optional(),
+  S3_BUCKET: z.string().optional(),
+  S3_ACCESS_KEY: z.string().optional(),
+  S3_SECRET_KEY: z.string().optional(),
+
+  CREDENTIAL_ENCRYPTION_KEY: z
+    .string()
+    .min(1, 'CREDENTIAL_ENCRYPTION_KEY is required'),
+
+  PUBLIC_BASE_URL: z.string().url(),
+  /**
+   * Optional file holding the current public base URL.
+   *
+   * A quick tunnel gets a new hostname every time cloudflared restarts, so the
+   * value cannot live only in .env — that would require editing a file and
+   * restarting two processes each time. The tunnel supervisor writes this file;
+   * Relay reads it on every use and falls back to PUBLIC_BASE_URL.
+   */
+  PUBLIC_BASE_URL_FILE: z.string().optional(),
+  APP_URL: z.string().url(),
+  AUTH_SECRET: z.string().min(1, 'AUTH_SECRET is required'),
+
+  TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
+  SLACK_SIGNING_SECRET: z.string().optional(),
+  WHATSAPP_APP_SECRET: z.string().optional(),
+  WHATSAPP_VERIFY_TOKEN: z.string().optional(),
+
+  /** LinkedIn developer application. Optional: Relay runs without it. */
+  LINKEDIN_CLIENT_ID: z.string().optional(),
+  LINKEDIN_CLIENT_SECRET: z.string().optional(),
+  LINKEDIN_REDIRECT_URI: z.string().url().optional(),
+  LINKEDIN_SCOPES: z.string().optional(),
+
+  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
+  ANALYTICS_CONCURRENCY: z.coerce.number().int().positive().default(5),
+  INGRESS_PORT: z.coerce.number().int().positive().default(4000),
+});
+
+const parsed = schema.safeParse(process.env);
+
+if (!parsed.success) {
+  const issues = parsed.error.issues
+    .map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`)
+    .join('\n');
+  throw new Error(
+    `Invalid configuration. The process will not start.\n${issues}\n\nCopy .env.example to .env and fill every value.`
+  );
+}
+
+export const config = parsed.data;
+export type Config = typeof config;
+
+/** Where the tunnel supervisor writes the current public URL. */
+export const publicBaseUrlFile = path.resolve(
+  repoRoot,
+  config.PUBLIC_BASE_URL_FILE ?? '.public-url'
+);
+
+/**
+ * The base URL a provider should call right now.
+ *
+ * Read per use, not once at boot: a quick tunnel's hostname changes without
+ * Relay restarting, and every webhook URL we hand out (Telegram registration,
+ * the iMessage card, LoopMessage's dashboard) has to follow it. The file wins
+ * while it exists and holds something valid; otherwise the static .env value.
+ */
+export function publicBaseUrl(): string {
+  // Tests must be deterministic; a leftover .public-url on a developer machine
+  // must not change what a test asserts.
+  if (config.NODE_ENV === 'test') return config.PUBLIC_BASE_URL.replace(/\/+$/, '');
+
+  try {
+    const fromFile = readFileSync(publicBaseUrlFile, 'utf8').trim();
+    if (/^https?:\/\/[^\s]+$/.test(fromFile)) return fromFile.replace(/\/+$/, '');
+  } catch {
+    // No supervisor running: fall through to the configured value.
+  }
+
+  return config.PUBLIC_BASE_URL.replace(/\/+$/, '');
+}

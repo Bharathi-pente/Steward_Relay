@@ -1,0 +1,30 @@
+import { register } from './registry';
+import type { PlatformAdapter } from './types';
+import { telegramAdapter } from './telegram/index';
+import { slackAdapter } from './slack/index';
+import { whatsappAdapter } from './whatsapp/index';
+import { imessageAdapter } from './imessage/index';
+import { linkedinAdapter } from './linkedin/index';
+
+/**
+ * Registration is explicit. A channel that is not listed here cannot be
+ * resolved, and the registry refuses it rather than defaulting.
+ */
+const ADAPTERS: PlatformAdapter[] = [
+  telegramAdapter,
+  slackAdapter,
+  whatsappAdapter,
+  imessageAdapter,
+  linkedinAdapter,
+];
+
+for (const adapter of ADAPTERS) register(adapter);
+
+export {
+  telegramAdapter,
+  slackAdapter,
+  whatsappAdapter,
+  imessageAdapter,
+  linkedinAdapter,
+};
+export { ADAPTERS as adapters };

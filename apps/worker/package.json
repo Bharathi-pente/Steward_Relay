@@ -1,0 +1,25 @@
+{
+    "name":  "@relay/worker",
+    "version":  "0.0.0",
+    "private":  true,
+    "type":  "module",
+    "scripts":  {
+                    "dev":  "tsx watch src/index.ts",
+                    "start":  "node --enable-source-maps dist/index.js",
+                    "build":  "tsc -p tsconfig.json",
+                    "test":  "vitest run --passWithNoTests",
+                    "typecheck":  "tsc --noEmit"
+                },
+    "dependencies":  {
+                         "@relay/core":  "*",
+                         "dotenv":  "^16.4.7",
+                         "@relay/adapters":  "*",
+                         "drizzle-orm":  "^0.36.4"
+                     },
+    "devDependencies":  {
+                            "@types/node":  "^22.10.5",
+                            "tsx":  "^4.19.2",
+                            "typescript":  "^5.7.3",
+                            "vitest":  "^2.1.8"
+                        }
+}

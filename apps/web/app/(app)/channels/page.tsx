@@ -1,0 +1,202 @@
+import {
+  getOAuthApp,
+  imessageWebhookUrl,
+  listAccounts,
+  listDestinations,
+  listImessageConnections,
+  listImessageContacts,
+  listTelegramConnections,
+} from '@relay/core';
+import { requireSession } from '@/lib/session';
+import type { ConnectionView } from './telegram-panel';
+import type { ImessageConnectionView } from './imessage-panel';
+import type { LinkedInAccountView } from './linkedin-panel';
+import { ChannelsBoard } from './channels-board';
+
+export const dynamic = 'force-dynamic';
+
+/**
+ * Channels — the single place where channels live.
+ *
+ * Every connection is listed, including disconnected ones. A bot id is globally
+ * unique and stays reserved after a disconnect, so hiding a broken connection
+ * makes it impossible to reconnect: the connect form answers "already
+ * registered" with nothing to act on.
+ */
+export default async function ChannelsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ linkedin?: string; reason?: string }>;
+}) {
+  const session = await requireSession();
+  const { linkedin, reason } = await searchParams;
+
+  // Disconnected rows must be listed too: their bot id stays reserved, so this
+  // page is the only place a reconnect can be offered.
+  const connections = await listTelegramConnections(session.scope, {
+    includeDisconnected: true,
+  });
+
+  // Healthy connections first, then anything needing attention.
+  const ordered = [...connections].sort((a, b) => {
+    const rank = (status: string) => (status === 'CONNECTED' ? 0 : 1);
+    return rank(a.status) - rank(b.status);
+  });
+
+  const channels: ConnectionView[] = await Promise.all(
+    ordered.map(async (connection) => {
+      const destinations =
+        connection.status === 'CONNECTED'
+          ? await listDestinations(session.scope, connection.id)
+          : [];
+      return {
+        id: connection.id,
+        botUsername: connection.botUsername,
+        botName: connection.botName,
+        displayName: connection.displayName,
+        status: connection.status,
+        webhookStatus: connection.webhookStatus,
+        lastValidatedAt: connection.lastValidatedAt,
+        destinations: destinations.map((destination) => ({
+          id: destination.id,
+          chatId: destination.chatId,
+          chatType: destination.chatType,
+          title: destination.title,
+          enabled: destination.enabled,
+        })),
+      };
+    })
+  );
+
+  const live = channels.filter((channel) => channel.status === 'CONNECTED');
+  const chats = live.reduce(
+    (sum, channel) => sum + channel.destinations.filter((chat) => chat.enabled).length,
+    0
+  );
+  const broken = channels.length - live.length;
+
+  // iMessage is a separate family: an API key and contacts, not a bot and chats.
+  const imessageConnections = await listImessageConnections(session.scope, {
+    includeDisconnected: true,
+  });
+
+  const imessage: ImessageConnectionView[] = await Promise.all(
+    imessageConnections.map(async (connection) => {
+      const contacts =
+        connection.status === 'CONNECTED'
+          ? await listImessageContacts(session.scope, connection.id)
+          : [];
+      return {
+        id: connection.id,
+        displayName: connection.displayName,
+        status: connection.status,
+        webhookStatus: connection.webhookStatus,
+        lastValidatedAt: connection.lastValidatedAt,
+        lastError: connection.lastError,
+        webhookUrl: imessageWebhookUrl(connection.id),
+        contacts: contacts.map((contact) => ({
+          id: contact.id,
+          contact: contact.contact,
+          displayName: contact.displayName,
+          enabled: contact.enabled,
+        })),
+      };
+    })
+  );
+
+  const imessageLive = imessage.filter((connection) => connection.status === 'CONNECTED');
+  const imessageContacts = imessageLive.reduce(
+    (sum, connection) => sum + connection.contacts.filter((contact) => contact.enabled).length,
+    0
+  );
+
+  // LinkedIn is a publishing channel: it appears here to connect and disconnect,
+  // and on Publish because its adapter advertises `publish: true`.
+  const accounts = session.profileId
+    ? await listAccounts(session.scope, session.profileId)
+    : [];
+
+  const linkedinAccounts: LinkedInAccountView[] = accounts
+    .filter((account) => account.platform === 'linkedin')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      needsReconnect: account.needsReconnect,
+    }));
+
+  const linkedinApp = await getOAuthApp(session.scope.tenantId, 'linkedin');
+
+  // The UI is the primary place to configure this; environment variables remain
+  // a fallback for centrally configured deployments.
+  const linkedinConfigured =
+    Boolean(linkedinApp) ||
+    Boolean(
+      process.env.LINKEDIN_CLIENT_ID &&
+        process.env.LINKEDIN_CLIENT_SECRET &&
+        process.env.LINKEDIN_REDIRECT_URI
+    );
+
+  const appUrl = process.env.APP_URL ?? '';
+  const suggestedRedirect = appUrl.startsWith('https://')
+    ? `${appUrl.replace(/\/$/, '')}/api/v1/connect/linkedin/callback`
+    : '';
+
+  return (
+    <div className="page">
+      <div className="topbar">
+        <h2>Channels</h2>
+        <span className="sub">
+          {live.length === 0 && imessageLive.length === 0 && linkedinAccounts.length === 0
+            ? 'Nothing connected yet'
+            : [
+                live.length > 0
+                  ? `Telegram ${live.length} · ${chats} active chat${chats === 1 ? '' : 's'}`
+                  : null,
+                imessageLive.length > 0
+                  ? `iMessage ${imessageLive.length} · ${imessageContacts} active contact${imessageContacts === 1 ? '' : 's'}`
+                  : null,
+                linkedinAccounts.length > 0
+                  ? `LinkedIn ${linkedinAccounts.length} publishing`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+          {broken > 0 ? ` · ${broken} needing attention` : ''}
+        </span>
+      </div>
+
+      <p className="lede">
+        Relay holds every credential, and only what is connected appears here. Your code sees a
+        destination, never a provider token.
+      </p>
+
+      {linkedin === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            LinkedIn connection failed ({reason ?? 'unknown'}). Nothing was saved — you can try
+            again.
+          </span>
+        </div>
+      ) : null}
+
+      {linkedin === 'connected' ? (
+        <div className="note ok" style={{ marginBottom: 'var(--s4)' }}>
+          <span>LinkedIn connected. It is now available as a publishing target.</span>
+        </div>
+      ) : null}
+
+      <ChannelsBoard
+        telegram={channels}
+        imessage={imessage}
+        linkedin={linkedinAccounts}
+        linkedinApp={{
+          configured: linkedinConfigured,
+          clientId: linkedinApp?.clientId,
+          redirectUri: linkedinApp?.redirectUri,
+        }}
+        suggestedRedirect={suggestedRedirect}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,215 @@
+import { verifyTelegramSecret } from '@relay/core';
+import type {
+  Account,
+  AccountHealth,
+  AdapterCapabilities,
+  Credential,
+  ConnectCtx,
+  ConnectedAccount,
+  NormalizedEvent,
+  OutboundMessage,
+  PlatformAdapter,
+  RawConversation,
+  RawMessage,
+  SentMessage,
+} from '../types';
+
+/**
+ * Telegram Bot API.
+ *
+ * Connect is a code handshake: the operator pastes a BotFather token into our
+ * UI, we validate it with getMe, then register the webhook with a secret token.
+ *
+ * Telegram does not expose read receipts for ordinary bot chats and emits no
+ * deletion events. The capability flags say so, and the UI hides those controls
+ * rather than promising something the platform cannot do.
+ */
+
+const API = 'https://api.telegram.org';
+
+interface TelegramUpdate {
+  update_id: number;
+  message?: {
+    message_id: number;
+    date: number;
+    text?: string;
+    chat: { id: number | string; type: string; title?: string; first_name?: string; username?: string };
+    from?: { id: number; first_name?: string; username?: string };
+  };
+  edited_message?: TelegramUpdate['message'];
+  callback_query?: unknown;
+}
+
+async function call<T>(token: string, method: string, body?: unknown): Promise<T> {
+  const response = await fetch(`${API}/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  const payload = (await response.json()) as { ok: boolean; result?: T; description?: string };
+  if (!payload.ok) {
+    throw new Error(payload.description ?? `Telegram ${method} failed (${response.status})`);
+  }
+  return payload.result as T;
+}
+
+export const telegramAdapter: PlatformAdapter = {
+  key: 'telegram',
+
+  capabilities: {
+    publish: true,
+    inbox: true,
+    analytics: false,
+    media: { maxItems: 10, images: true, video: true, maxBytes: 50 * 1024 * 1024 },
+    postTypes: ['text', 'image', 'video'],
+    features: {
+      typing: true,
+      // Telegram exposes no read receipts for ordinary bot chats.
+      readReceipts: false,
+      edit: true,
+      delete: false,
+      reactions: true,
+      templates: false,
+    },
+    rules: {
+      replyWindowHours: null,
+      requiresTemplate: false,
+      canStartConversation: true,
+      perMessageStatus: true,
+    },
+  },
+
+  connect: {
+    async start(_ctx: ConnectCtx, req: { oauthAppId?: string }) {
+      // The token pastes into our UI; we return the instructions the operator
+      // follows. The token itself arrives at `complete`.
+      return {
+        kind: 'code' as const,
+        code: req.oauthAppId ? 'validate' : 'paste-token',
+        instructions: [
+          'Open @BotFather in Telegram and send /newbot (or /token for an existing bot).',
+          'Copy the bot token, which looks like 123456:ABC-DEF…',
+          'Paste it below. We validate it against getMe before storing it.',
+          'Then add the bot to the target group or channel as an administrator.',
+        ],
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+      };
+    },
+
+    async complete(_ctx: ConnectCtx, payload: unknown): Promise<ConnectedAccount> {
+      const token = String((payload as { token?: string })?.token ?? '');
+      if (!token.includes(':')) throw new Error('That does not look like a bot token.');
+
+      // Validate before storing anything.
+      const me = await call<{ id: number; username?: string; first_name?: string }>(
+        token,
+        'getMe'
+      );
+
+      return {
+        platformAccountRef: String(me.id),
+        displayName: me.first_name ?? me.username ?? `bot ${me.id}`,
+        credential: { token, accountRef: String(me.id) },
+      };
+    },
+
+    async health(_account: Account, cred: Credential): Promise<AccountHealth> {
+      // The vault hands the adapter a token; the caller resolves it.
+      const token = cred.token;
+      try {
+        await call(token, 'getMe');
+        return { tokenValid: true, canPost: true, canFetch: true, needsReconnect: false, issues: [] };
+      } catch (error) {
+        return {
+          tokenValid: false,
+          canPost: false,
+          canFetch: false,
+          needsReconnect: true,
+          issues: [(error as Error).message],
+        };
+      }
+    },
+
+    async disconnect(): Promise<void> {
+      // Revoke the webhook; the credential row is deleted by the caller.
+      // Nothing else to do: Telegram has no server-side session to end.
+    },
+  },
+
+  inbox: {
+    async send(
+      _acct: Account,
+      cred: Credential,
+      conv: RawConversation,
+      msg: OutboundMessage
+    ): Promise<SentMessage> {
+      const sent = await call<{ message_id: number }>(cred.token, 'sendMessage', {
+        chat_id: conv.ref,
+        text: msg.text,
+      });
+      return { ref: String(sent.message_id), status: 'sent' };
+    },
+
+    async typing(_acct: Account, cred: Credential, conv: RawConversation): Promise<void> {
+      await call(cred.token, 'sendChatAction', { chat_id: conv.ref, action: 'typing' });
+    },
+
+    async listConversations(): Promise<{ items: RawConversation[] }> {
+      // The Bot API exposes no conversation list; the inbox is built from
+      // updates we received and stored, which is the intended design.
+      return { items: [] };
+    },
+
+    async listMessages(): Promise<{ items: RawMessage[] }> {
+      return { items: [] };
+    },
+  },
+
+  webhook: {
+    verify(raw: Buffer, headers: Headers, secret: string): boolean {
+      return verifyTelegramSecret(secret, headers.get('x-telegram-bot-api-secret-token') ?? undefined);
+    },
+
+    parse(raw: Buffer, _headers: Headers): NormalizedEvent[] {
+      let update: TelegramUpdate;
+      try {
+        update = JSON.parse(raw.toString('utf8')) as TelegramUpdate;
+      } catch {
+        return [];
+      }
+
+      const message = update.message ?? update.edited_message;
+      if (!message) return [];
+
+      const chatRef = String(message.chat.id);
+      const edited = !update.message && Boolean(update.edited_message);
+
+      return [
+        {
+          eventId: `tg_${update.update_id}_${message.message_id}${edited ? '_e' : ''}`,
+          platform: 'telegram',
+          accountRef: chatRef,
+          kind: edited ? 'message.edited' : 'message.created',
+          occurredAt: new Date(message.date * 1000).toISOString(),
+          conversation: {
+            ref: chatRef,
+            participant: {
+              name: message.chat.title ?? message.chat.first_name,
+              handle: message.chat.username,
+            },
+          },
+          message: {
+            ref: String(message.message_id),
+            direction: 'inbound',
+            text: message.text,
+            status: 'received',
+          },
+        },
+      ];
+    },
+  },
+
+  limits: { velocityPerHour: 60 },
+};

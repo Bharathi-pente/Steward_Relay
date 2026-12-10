@@ -1,0 +1,355 @@
+import { sql } from 'drizzle-orm';
+import { db, row, rows } from '../db/client';
+import type { Scope } from './scope';
+import { assertProfile } from './scope';
+import { ConflictError, NotFoundError, hashContent } from './profiles';
+import { assertAccountsOwned } from './accounts';
+
+/**
+ * Publishing.
+ *
+ * One post header, N independent legs. A leg that fails never rolls back the
+ * others; the post status is DERIVED from the legs.
+ */
+
+export type PostMode = 'now' | 'queue' | 'time' | 'draft';
+
+export interface PostView {
+  id: string;
+  profileId: string;
+  content: string | null;
+  status: string;
+  /** Channel-level audience for this post, e.g. LinkedIn PUBLIC/CONNECTIONS. */
+  visibility: string | null;
+  scheduledFor: string | null;
+  timezone: string | null;
+  publishedAt: string | null;
+  errorMessage: string | null;
+  targets: PostTargetView[];
+}
+
+export interface PostTargetView {
+  accountId: string;
+  platform: string;
+  status: string;
+  platformUrl: string | null;
+  errorMessage: string | null;
+  attempts: number;
+}
+
+/**
+ * Layer 3 of idempotency, per ACCOUNT: the same text is legitimate for two
+ * different customers, so this can never be scoped to the profile.
+ */
+export async function findDuplicateTarget(
+  accountId: string,
+  contentHash: Buffer
+): Promise<{ postId: string } | null> {
+  const result = await db.execute(sql`
+    SELECT pt.post_id
+    FROM post_targets pt
+    JOIN posts p ON p.id = pt.post_id
+    WHERE pt.account_id = ${accountId}
+      AND pt.content_hash = ${contentHash}
+      AND p.created_at > now() - interval '24 hours'
+      AND p.status <> 'cancelled'
+    LIMIT 1
+  `);
+
+  // No match is the normal case, so read the array directly. `row()` throws a
+  // 404 when empty, which made the first publish fail with "Not found".
+  const found = rows<{ post_id: string }>(result)[0];
+  return found ? { postId: found.post_id } : null;
+}
+
+export async function createPost(input: {
+  scope: Scope;
+  profileId: string;
+  tenantId: string;
+  content?: string;
+  contentHash: Buffer;
+  mode: PostMode;
+  scheduledFor?: string;
+  timezone?: string;
+  /** Optional audience; channels that do not support one ignore it. */
+  visibility?: string | null;
+  platforms: Array<{ accountId: string; platform: string }>;
+}): Promise<PostView> {
+  assertProfile(input.scope, input.profileId);
+
+  if (input.platforms.length === 0) {
+    throw new ConflictError('Select at least one connected account.');
+  }
+  if (!input.content?.trim() && input.platforms.length === 0) {
+    throw new ConflictError('Add text or media to the post.');
+  }
+  if (input.mode === 'time' && (!input.scheduledFor || !input.timezone)) {
+    throw new ConflictError('An exact-time post needs both scheduledFor and timezone.');
+  }
+
+  // Ownership was validated by the caller before anything is dispatched.
+  const accounts = input.platforms;
+
+  const contentHash = input.contentHash;
+
+  // A duplicate is success-with-a-link, not an error.
+  for (const account of accounts) {
+    const duplicate = await findDuplicateTarget(account.accountId, contentHash);
+    if (duplicate) {
+      return getPost(input.scope, duplicate.postId);
+    }
+  }
+
+  const status =
+    input.mode === 'draft'
+      ? 'draft'
+      : input.mode === 'now'
+        ? 'pending'
+        : 'scheduled';
+
+  const created = await db.execute(sql`
+    INSERT INTO posts (profile_id, tenant_id, content, content_hash, status,
+                       scheduled_for, timezone, queue_id, visibility)
+    VALUES (${input.profileId}, ${input.tenantId}, ${input.content ?? null}, ${contentHash},
+            ${status}, ${input.scheduledFor ?? null}, ${input.timezone ?? null},
+            ${input.mode === 'queue' ? await nextQueueId(input.profileId) : null},
+            ${input.visibility ?? null})
+    RETURNING id
+  `);
+  const postId = row<{ id: string }>(created).id;
+
+  for (const target of accounts) {
+    await db.execute(sql`
+      INSERT INTO post_targets (post_id, account_id, platform, status, content_hash)
+      VALUES (${postId}, ${target.accountId}, ${target.platform}, 'pending', ${contentHash})
+      ON CONFLICT (post_id, account_id) DO NOTHING
+    `);
+  }
+
+  return getPost(input.scope, postId);
+}
+
+async function nextQueueId(profileId: string): Promise<string | null> {
+  const result = await db.execute(sql`
+    SELECT id FROM queues WHERE profile_id = ${profileId} AND is_default = true LIMIT 1
+  `);
+  return rows<{ id: string }>(result)[0]?.id ?? null;
+}
+
+interface PostRow {
+  id: string;
+  profile_id: string;
+  content: string | null;
+  status: string;
+  visibility: string | null;
+  scheduled_for: string | null;
+  timezone: string | null;
+  published_at: string | null;
+  error_message: string | null;
+}
+
+interface TargetRow {
+  account_id: string;
+  platform: string;
+  status: string;
+  platform_url: string | null;
+  error_message: string | null;
+  attempts: number;
+}
+
+export async function getPost(scope: Scope, postId: string): Promise<PostView> {
+  const result = await db.execute(sql`
+    SELECT id, profile_id, content, status, visibility, scheduled_for, timezone,
+           published_at, error_message
+    FROM posts
+    WHERE id = ${postId} AND tenant_id = ${scope.tenantId}
+    LIMIT 1
+  `);
+
+  const post = rows<PostRow>(result)[0];
+  if (!post) throw new NotFoundError('Post not found.');
+
+  assertProfile(scope, post.profile_id);
+
+  const targets = await db.execute(sql`
+    SELECT account_id, platform, status, platform_url, error_message, attempts
+    FROM post_targets WHERE post_id = ${postId} ORDER BY platform
+  `);
+
+  return {
+    id: post.id,
+    profileId: post.profile_id,
+    content: post.content,
+    status: post.status,
+    visibility: post.visibility,
+    scheduledFor: post.scheduled_for,
+    timezone: post.timezone,
+    publishedAt: post.published_at,
+    errorMessage: post.error_message,
+    targets: rows<TargetRow>(targets).map((t) => ({
+      accountId: t.account_id,
+      platform: t.platform,
+      status: t.status,
+      platformUrl: t.platform_url,
+      errorMessage: t.error_message,
+      attempts: t.attempts,
+    })),
+  };
+}
+
+export async function listPosts(scope: Scope, profileId: string): Promise<PostView[]> {
+  assertProfile(scope, profileId);
+
+  const result = await db.execute(sql`
+    SELECT id FROM posts
+    WHERE profile_id = ${profileId} AND tenant_id = ${scope.tenantId}
+    ORDER BY created_at DESC LIMIT 50
+  `);
+
+  return Promise.all(rows<{ id: string }>(result).map((r) => getPost(scope, r.id)));
+}
+
+/**
+ * Post status is derived, never written by the UI. All legs ok → published;
+ * some → partial; none → failed.
+ */
+export async function recomputePostStatus(postId: string): Promise<string> {
+  const result = await db.execute(sql`
+    SELECT
+      count(*)::int AS total,
+      count(*) FILTER (WHERE status = 'published')::int AS ok,
+      count(*) FILTER (WHERE status = 'failed')::int AS failed,
+      count(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+      count(*) FILTER (WHERE status = 'deleted')::int AS deleted
+    FROM post_targets WHERE post_id = ${postId}
+  `);
+
+  const counts = rows<{ total: number; ok: number; failed: number; cancelled: number; deleted: number }>(
+    result
+  )[0];
+  if (!counts || counts.total === 0) return 'pending';
+
+  let status: string;
+  if (counts.ok === counts.total) status = 'published';
+  else if (counts.failed === counts.total) status = 'failed';
+  else if (counts.cancelled === counts.total) status = 'cancelled';
+  else if (counts.ok > 0) status = 'partial';
+  else status = 'publishing';
+
+  await db.execute(sql`
+    UPDATE posts
+    SET status = ${status},
+        published_at = CASE WHEN ${status} IN ('published', 'partial') THEN now() ELSE published_at END,
+        updated_at = now()
+    WHERE id = ${postId}
+  `);
+
+  return status;
+}
+
+export async function updateTargetStatus(input: {
+  postId: string;
+  accountId: string;
+  status: string;
+  platformPostRef?: string | null;
+  platformUrl?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  nextAttemptAt?: string | null;
+}): Promise<void> {
+  await db.execute(sql`
+    UPDATE post_targets
+    SET status = ${input.status},
+        platform_post_ref = COALESCE(${input.platformPostRef ?? null}, platform_post_ref),
+        platform_url = COALESCE(${input.platformUrl ?? null}, platform_url),
+        error_code = ${input.errorCode ?? null},
+        error_message = ${input.errorMessage ?? null},
+        next_attempt_at = ${input.nextAttemptAt ?? null},
+        attempts = attempts + 1,
+        published_at = CASE WHEN ${input.status} = 'published' THEN now() ELSE published_at END,
+        updated_at = now()
+    WHERE post_id = ${input.postId} AND account_id = ${input.accountId}
+  `);
+}
+
+export interface DueLeg {
+  postId: string;
+  accountId: string;
+  platform: string;
+  content: string | null;
+  /** Audience for channels that support one; null means the channel default. */
+  visibility: string | null;
+  scheduledFor: string | null;
+  timezone: string | null;
+  attempts: number;
+}
+
+/** The scheduler's only scan. */
+export async function claimDueLegs(limit = 20): Promise<DueLeg[]> {
+  const result = await db.execute(sql`
+    WITH due AS (
+      SELECT pt.post_id, pt.account_id
+      FROM post_targets pt
+      JOIN posts p ON p.id = pt.post_id
+      WHERE pt.status = 'pending'
+        AND p.status IN ('pending', 'scheduled')
+        AND (p.scheduled_for IS NULL OR p.scheduled_for <= now())
+        AND (pt.next_attempt_at IS NULL OR pt.next_attempt_at <= now())
+      ORDER BY p.scheduled_for NULLS FIRST
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE post_targets pt
+    SET status = 'publishing', updated_at = now()
+    FROM due
+    WHERE pt.post_id = due.post_id AND pt.account_id = due.account_id
+    RETURNING pt.post_id, pt.account_id, pt.platform, pt.attempts,
+              (SELECT content FROM posts WHERE id = pt.post_id) AS content,
+              (SELECT visibility FROM posts WHERE id = pt.post_id) AS visibility,
+              (SELECT scheduled_for FROM posts WHERE id = pt.post_id) AS scheduled_for,
+              (SELECT timezone FROM posts WHERE id = pt.post_id) AS timezone
+  `);
+
+  return rows<{
+    post_id: string;
+    account_id: string;
+    platform: string;
+    content: string | null;
+    visibility: string | null;
+    scheduled_for: string | null;
+    timezone: string | null;
+    attempts: number;
+  }>(result).map((r) => ({
+    postId: r.post_id,
+    accountId: r.account_id,
+    platform: r.platform,
+    content: r.content,
+    visibility: r.visibility,
+    scheduledFor: r.scheduled_for,
+    timezone: r.timezone,
+    attempts: r.attempts,
+  }));
+}
+
+export async function cancelPost(scope: Scope, postId: string): Promise<PostView> {
+  await getPost(scope, postId);
+
+  await db.execute(sql`
+    UPDATE post_targets SET status = 'cancelled', updated_at = now()
+    WHERE post_id = ${postId} AND status IN ('pending', 'publishing')
+  `);
+  await db.execute(sql`
+    UPDATE posts SET status = 'cancelled', updated_at = now() WHERE id = ${postId}
+  `);
+
+  return getPost(scope, postId);
+}
+
+/** Queue slots are data, never hard-coded in the scheduler. */
+export async function nextQueueSlot(profileId: string): Promise<string | null> {
+  const result = await db.execute(sql`
+    SELECT (now() + interval '1 hour')::timestamptz AS next_slot
+    FROM queues WHERE profile_id = ${profileId} AND is_default = true LIMIT 1
+  `);
+  return rows<{ next_slot: string }>(result)[0]?.next_slot ?? null;
+}

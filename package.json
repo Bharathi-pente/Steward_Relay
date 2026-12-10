@@ -1,0 +1,34 @@
+{
+  "name": "steward-relay",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Steward Relay — multi-channel integration platform",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/core",
+    "packages/adapters",
+    "apps/web",
+    "apps/ingress",
+    "apps/worker"
+  ],
+  "scripts": {
+    "db:migrate": "npm run db:migrate --workspace @relay/core",
+    "user:create": "tsx scripts/create-user.ts",
+    "token:create": "tsx scripts/create-token.ts create",
+    "token:list": "tsx scripts/create-token.ts list",
+    "token:revoke": "tsx scripts/create-token.ts revoke",
+    "seed:demo": "tsx scripts/seed-demo.ts",
+    "e2e": "tsx scripts/e2e.ts",
+    "telegram:chats": "tsx scripts/telegram-chats.ts",
+    "dev:web": "npm run dev --workspace @relay/web",
+    "dev:ingress": "npm run dev --workspace @relay/ingress",
+    "dev:worker": "npm run dev --workspace @relay/worker",
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "tunnel:ingress": "node scripts/tunnel.mjs"
+  }
+}
