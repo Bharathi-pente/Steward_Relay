@@ -1,15 +1,22 @@
+import crypto from 'node:crypto';
 import { verifySlackSignature } from '@relay/core';
-import type {
-  Account,
-  AccountHealth,
-  Credential,
-  ConnectCtx,
-  ConnectedAccount,
-  NormalizedEvent,
-  OutboundMessage,
-  PlatformAdapter,
-  RawConversation,
-  SentMessage,
+import {
+  AuthExpired,
+  ValidationFailed,
+  type Account,
+  type AccountHealth,
+  type Credential,
+  type ConnectCtx,
+  type ConnectedAccount,
+  type NormalizedEvent,
+  type OutboundMessage,
+  type PlatformAdapter,
+  type PublishResult,
+  type PostDraft,
+  type PostTarget,
+  type RawConversation,
+  type SentMessage,
+  type ValidationIssue,
 } from '../types';
 
 /**
@@ -24,6 +31,9 @@ import type {
  */
 
 const API = 'https://slack.com/api';
+const OAUTH = 'https://slack.com/oauth/v2';
+const DEFAULT_SCOPES =
+  'chat:write,channels:read,channels:history,app_mentions:read,im:history,im:write,users:read';
 
 interface SlackEventBody {
   type: string;
@@ -39,8 +49,31 @@ interface SlackEventBody {
     ts?: string;
     thread_ts?: string;
     bot_id?: string;
+    subtype?: string;
   };
   team_id?: string;
+}
+
+interface SlackAppConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  scopes: string;
+}
+
+/** Tenant app wins; env is the fallback for a centrally configured deployment. */
+function appConfigFrom(ctx: ConnectCtx): SlackAppConfig {
+  const clientId = ctx.app?.clientId ?? process.env.SLACK_CLIENT_ID;
+  const clientSecret = ctx.app?.clientSecret ?? process.env.SLACK_CLIENT_SECRET;
+  const redirectUri = ctx.app?.redirectUri ?? process.env.SLACK_REDIRECT_URI;
+  const scopes = ctx.app?.scopes ?? process.env.SLACK_SCOPES ?? DEFAULT_SCOPES;
+
+  if (!clientId || !clientSecret || !redirectUri) {
+    throw new ValidationFailed(
+      'Slack app credentials are not set. Add them in Channels → Slack, or configure SLACK_CLIENT_ID/SECRET/REDIRECT_URI.'
+    );
+  }
+  return { clientId, clientSecret, redirectUri, scopes };
 }
 
 async function call<T>(token: string, method: string, body?: unknown): Promise<T> {
@@ -86,29 +119,72 @@ export const slackAdapter: PlatformAdapter = {
 
   connect: {
     async start(ctx: ConnectCtx) {
+      const app = appConfigFrom(ctx);
+      // A fresh, single-use state per attempt; the route stores its hash.
+      const state = crypto.randomBytes(32).toString('hex');
+
       const params = new URLSearchParams({
-        client_id: process.env.SLACK_CLIENT_ID ?? '',
-        scope: 'chat:write,channels:history,im:history,im:read,im:write,users:read',
-        redirect_uri: ctx.redirectUrl ?? '',
-        state: ctx.profileId,
+        client_id: app.clientId,
+        scope: app.scopes,
+        redirect_uri: app.redirectUri,
+        state,
       });
 
       return {
         kind: 'redirect' as const,
-        url: `https://slack.com/oauth/v2/authorize?${params.toString()}`,
-        state: ctx.profileId,
+        url: `${OAUTH}/authorize?${params.toString()}`,
+        state,
       };
     },
 
-    async complete(_ctx: ConnectCtx, payload: unknown): Promise<ConnectedAccount> {
-      const record = payload as { access_token?: string; team?: { id?: string; name?: string } };
-      const token = record.access_token;
-      if (!token) throw new Error('Slack did not return an access token.');
+    async complete(ctx: ConnectCtx, payload: unknown): Promise<ConnectedAccount> {
+      const code = String((payload as { code?: string })?.code ?? '').trim();
+      if (!code) throw new ValidationFailed('Slack returned no authorization code.');
 
+      const app = appConfigFrom(ctx);
+      const body = new URLSearchParams({
+        client_id: app.clientId,
+        client_secret: app.clientSecret,
+        code,
+        redirect_uri: app.redirectUri,
+      });
+
+      // Token exchange lives under /api, not /oauth/v2 (which is only the
+      // authorize endpoint). Getting this wrong yields a non-JSON response.
+      const response = await fetch(`${API}/oauth.v2.access`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      const text = await response.text();
+      let data: {
+        ok?: boolean;
+        error?: string;
+        access_token?: string;
+        team?: { id?: string; name?: string };
+        bot_user_id?: string;
+      };
+      try {
+        data = JSON.parse(text) as typeof data;
+      } catch {
+        data = {};
+      }
+
+      if (!response.ok || !data.ok) {
+        const reason = data.error ?? `HTTP ${response.status}: ${text.slice(0, 140)}`;
+        throw new AuthExpired(reason);
+      }
+
+      const token = data.access_token;
+      if (!token) throw new AuthExpired('Slack returned no bot token.');
+
+      const teamId = String(data.team?.id ?? 'unknown');
       return {
-        platformAccountRef: record.team?.id ?? 'unknown',
-        displayName: record.team?.name ?? 'Slack workspace',
-        credential: { token, accountRef: record.team?.id },
+        platformAccountRef: teamId,
+        displayName: data.team?.name ?? 'Slack workspace',
+        credential: { token, accountRef: teamId },
       };
     },
 
@@ -130,6 +206,100 @@ export const slackAdapter: PlatformAdapter = {
     async disconnect(): Promise<void> {
       // Slack grants are revoked by the user in their own app settings; there
       // is no server-side revoke endpoint we may call with a bot token.
+    },
+  },
+
+  publish: {
+    async validate(draft: PostDraft): Promise<ValidationIssue[]> {
+      const issues: ValidationIssue[] = [];
+      const text = draft.content?.trim() ?? '';
+      if (!text) issues.push({ field: 'content', message: 'Slack needs text to publish.' });
+      if (text.length > 4000) {
+        issues.push({ field: 'content', message: 'Slack messages are limited to 4000 characters.' });
+      }
+      return issues;
+    },
+
+    async execute(
+      target: PostTarget,
+      _media,
+      cred: Credential
+    ): Promise<PublishResult> {
+      const text = target.content?.trim() ?? '';
+      if (!text) {
+        return {
+          status: 'pending',
+          error: { code: 'validation_failed', message: 'Nothing to publish.' },
+        };
+      }
+
+      // Account ref is "<teamId>:<channelId>"; send to the channel half.
+      const accountRef = String(target.options?.accountRef ?? cred.accountRef ?? '');
+      const channel = accountRef.includes(':')
+        ? accountRef.slice(accountRef.indexOf(':') + 1)
+        : accountRef;
+
+      if (!channel || channel === 'unselected') {
+        return {
+          status: 'pending',
+          error: { code: 'not_connected', message: 'Select a Slack channel before publishing.' },
+        };
+      }
+
+      let response: Response;
+      try {
+        response = await fetch(`${API}/chat.postMessage`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${cred.token}`,
+            'content-type': 'application/json; charset=utf-8',
+          },
+          body: JSON.stringify({
+            channel,
+            text,
+            unfurl_links: false,
+            unfurl_media: false,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'provider_unavailable',
+            message: `No response from Slack: ${(error as Error).message}. The post may exist — check before retrying.`,
+          },
+        };
+      }
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        ts?: string;
+      };
+
+      if (!response.ok) {
+        return {
+          status: 'pending',
+          error: {
+            code: response.status === 401 ? 'auth_expired' : 'provider_rejected',
+            message: `Slack refused the post (${response.status}).`,
+          },
+        };
+      }
+
+      // Slack answers HTTP 200 with ok:false, so the body is the verdict.
+      if (!payload.ok || !payload.ts) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'provider_rejected',
+            message: `Slack rejected the post: ${payload.error ?? 'unknown error'}.`,
+          },
+        };
+      }
+
+      return { status: 'published', platformPostRef: payload.ts };
     },
   },
 
@@ -204,26 +374,37 @@ export const slackAdapter: PlatformAdapter = {
       const event = body.event;
       if (!event || !body.event_id) return [];
 
-      // Only messages carry content; other event types are acknowledged and
-      // ignored rather than turned into fake normalized events.
-      if (event.type !== 'message' || !event.channel || !event.ts) return [];
+      // app_mention and message carry content; other events are acknowledged
+      // and ignored rather than turned into fake normalized events.
+      if (event.type !== 'message' && event.type !== 'app_mention') return [];
+      if (!event.channel || !event.ts) return [];
+      // Never ingest another bot's (or our own) message — that is a reply loop.
+      if (event.bot_id) return [];
+      // Ignore joins/leaves/channel-topic and other non-message subtypes.
+      if (event.subtype) return [];
 
+      // The account is "<team>:<channel>", matching the selected channel
+      // account. The conversation is keyed by the channel (not a thread ts), so
+      // a reply can be sent back to the channel id.
+      const teamId = body.team_id ?? 'unknown';
       const threadRef = event.channel;
-      const inbound = !event.bot_id;
 
       return [
         {
           eventId: body.event_id ?? '',
           platform: 'slack',
-          accountRef: body.team_id ?? threadRef,
+          accountRef: `${teamId}:${event.channel}`,
           kind: 'message.created',
           occurredAt: new Date((body.event_time ?? Date.now() / 1000) * 1000).toISOString(),
-          conversation: { ref: threadRef },
+          conversation: {
+            ref: threadRef,
+            participant: event.user ? { name: event.user, handle: event.user } : undefined,
+          },
           message: {
             ref: event.ts,
-            direction: inbound ? 'inbound' : 'outbound',
+            direction: 'inbound',
             text: event.text,
-            status: inbound ? 'received' : 'sent',
+            status: 'received',
           },
         },
       ];

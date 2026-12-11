@@ -1,0 +1,11 @@
+{
+  "name": "@relay/discord-gateway",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Discord Gateway worker — normalized inbound messages into Relay",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts"
+  }
+}

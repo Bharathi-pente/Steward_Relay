@@ -5,6 +5,7 @@ import { slackAdapter } from './slack/index';
 import { whatsappAdapter } from './whatsapp/index';
 import { imessageAdapter } from './imessage/index';
 import { linkedinAdapter } from './linkedin/index';
+import { discordAdapter } from './discord/index';
 
 /**
  * Registration is explicit. A channel that is not listed here cannot be
@@ -16,6 +17,7 @@ const ADAPTERS: PlatformAdapter[] = [
   whatsappAdapter,
   imessageAdapter,
   linkedinAdapter,
+  discordAdapter,
 ];
 
 for (const adapter of ADAPTERS) register(adapter);
@@ -26,5 +28,6 @@ export {
   whatsappAdapter,
   imessageAdapter,
   linkedinAdapter,
+  discordAdapter,
 };
 export { ADAPTERS as adapters };

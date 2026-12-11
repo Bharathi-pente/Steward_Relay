@@ -29,6 +29,7 @@ export default function LinkedInDocsPage() {
             ['Redirect URI', <Mono>{'https://<public>/api/v1/connect/linkedin/callback'}</Mono>, 'HTTPS only, and character-for-character in the developer portal.'],
             ['Scopes', <Mono>openid profile w_member_social</Mono>, 'Identity plus publishing.'],
             ['Text limit', '3000 characters', 'Validated before a post is created.'],
+            ['Image', 'one image · JPEG/PNG/GIF · up to 8 MB', 'Uploaded to Relay, then to LinkedIn before the post is created.'],
             ['Visibility', <><Mono>CONNECTIONS</Mono> or <Mono>PUBLIC</Mono></>, 'Per post; defaults to CONNECTIONS.'],
             ['Inbox', 'not supported', 'Messaging is not in these scopes.'],
           ]}
@@ -65,8 +66,10 @@ export default function LinkedInDocsPage() {
 
           <Step n={6} title="Publish">
             Open <Link href="/publish">Publish</Link> and use the LinkedIn composer (textarea,
-            Connections/Public audience, 3000-character counter). Or call{' '}
-            <Mono>POST /api/v1/posts</Mono> with a <Mono>visibility</Mono>.
+            Connections/Public audience, 3000-character counter, optional image). Or call{' '}
+            <Mono>POST /api/v1/media</Mono> to upload an image, then{' '}
+            <Mono>POST /api/v1/posts</Mono> with <Mono>mediaAssetIds</Mono> and a{' '}
+            <Mono>visibility</Mono>.
           </Step>
         </Steps>
       </Section>

@@ -81,6 +81,42 @@ export default function TroubleshootingDocsPage() {
         />
       </Section>
 
+      <Section title="Slack is not reaching the Inbox">
+        <ul>
+          <li>
+            Relay also <b>polls</b> the connected channel every few seconds, so the Events API is
+            optional. If polling shows nothing, confirm the bot is in the channel and has{' '}
+            <Mono>channels:history</Mono>.
+          </li>
+          <li>
+            Selecting a channel failing with <Mono>missing_scope</Mono>: add the named scope in
+            Slack → OAuth &amp; Permissions and reinstall. Public channels need{' '}
+            <Mono>channels:read</Mono>; private channels also need <Mono>groups:read</Mono>.
+          </li>
+          <li>
+            If you use the Events API, the Request URL must be verified and the app signing secret
+            must equal <Mono>SLACK_SIGNING_SECRET</Mono>.
+          </li>
+        </ul>
+      </Section>
+
+      <Section title="Discord is not reaching the Inbox">
+        <ul>
+          <li>
+            Human messages arrive with <b>empty content</b>: enable the <b>Message Content</b>
+            privileged intent (Discord → Bot) and send a new message.
+          </li>
+          <li>
+            Nothing arrives at all: the bot needs View Channel + Read Message History, and must be
+            able to see the selected channel.
+          </li>
+          <li>
+            Replies from the Inbox target the channel id, so a <Mono>channel_not_found</Mono> error
+            would indicate the conversation was created without a channel ref.
+          </li>
+        </ul>
+      </Section>
+
       <Section title="A tunnel was restarted">
         <p>
           Quick-tunnel hostnames change on every restart. Relay follows <Mono>.public-url</Mono>{' '}

@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { listImessageConnections, listTelegramConnections } from '@relay/core';
+import { listAccounts } from '@relay/core';
 import { requireSession } from '@/lib/session';
 import { AppShell } from './shell';
 
@@ -17,14 +17,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const store = await cookies();
   const theme = store.get('relay-theme')?.value === 'dark' ? 'dark' : 'light';
 
-  const [telegram, imessage] = await Promise.all([
-    listTelegramConnections(session.scope),
-    listImessageConnections(session.scope),
-  ]);
+  // Every connected channel has an account row, including Telegram and
+  // iMessage. Counting provider connections as well double-counted those and
+  // ignored Slack, Discord and LinkedIn entirely.
+  const accounts = session.profileId
+    ? await listAccounts(session.scope, session.profileId)
+    : [];
 
-  const channelCount =
-    telegram.filter((connection) => connection.status === 'CONNECTED').length +
-    imessage.filter((connection) => connection.status === 'CONNECTED').length;
+  const channelCount = accounts.filter((account) => account.status === 'active').length;
 
   return (
     <AppShell

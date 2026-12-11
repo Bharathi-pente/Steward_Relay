@@ -73,7 +73,12 @@ export async function sendReply(
 
     const credential = await readCredential(conversation.accountId);
     const adapter = resolve(conversation.platform);
-    const handle = (conversation.participant as { handle?: string }).handle ?? conversationId;
+    // The provider thread/channel is the send target; participant.handle is a
+    // user id on Slack and posting to it fails with channel_not_found.
+    const handle =
+      conversation.platformThreadRef ||
+      (conversation.participant as { handle?: string }).handle ||
+      conversationId;
 
     try {
       const sent = await adapter.inbox!.send(
@@ -143,7 +148,10 @@ export async function markRead(conversationId: string): Promise<void> {
   try {
     const credential = await readCredential(conversation.accountId);
     const adapter = resolve(conversation.platform);
-    const handle = (conversation.participant as { handle?: string }).handle ?? conversationId;
+    const handle =
+      conversation.platformThreadRef ||
+      (conversation.participant as { handle?: string }).handle ||
+      conversationId;
 
     await adapter.inbox!.markRead?.(
       {

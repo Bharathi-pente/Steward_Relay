@@ -118,6 +118,89 @@ export async function upsertAccount(input: {
   return account;
 }
 
+/**
+ * Move a pending connection onto a chosen destination (Slack channel, Discord
+ * channel). The credential stays on the same row, so no secret is re-sealed.
+ */
+export async function setAccountDestination(
+  accountId: string,
+  input: { platformAccountRef: string; displayName?: string | null; status?: string }
+): Promise<Account> {
+  const status = input.status ?? 'active';
+
+  // A previous connect attempt can leave a second `pending` row for the same
+  // destination. It has no history, so drop it before taking the ref.
+  await db.execute(sql`
+    DELETE FROM accounts d
+    USING accounts a
+    WHERE a.id = ${accountId}
+      AND d.id <> a.id
+      AND d.tenant_id = a.tenant_id
+      AND d.profile_id = a.profile_id
+      AND d.platform = a.platform
+      AND d.platform_account_ref = ${input.platformAccountRef}
+      AND d.status = 'pending'
+  `);
+
+  const result = await db.execute(sql`
+    UPDATE accounts
+    SET platform_account_ref = ${input.platformAccountRef},
+        display_name = COALESCE(${input.displayName ?? null}, display_name),
+        status = ${status},
+        can_post = ${status === 'active'},
+        can_fetch = ${status === 'active'},
+        needs_reconnect = ${status === 'needs_reconnect'},
+        updated_at = now()
+    WHERE id = ${accountId}
+    RETURNING ${SELECT_COLUMNS}
+  `);
+
+  return toAccount(row<AccountRow>(result));
+}
+
+/**
+ * Find an existing account for a workspace/guild by its `prefix:…` ref.
+ * Reconnecting reuses this row instead of creating a duplicate that would
+ * collide on (platform, platform_account_ref).
+ */
+export async function findAccountByPrefix(
+  tenantId: string,
+  profileId: string,
+  platform: string,
+  prefix: string
+): Promise<Account | null> {
+  const result = await db.execute(sql`
+    SELECT ${SELECT_COLUMNS}
+    FROM accounts
+    WHERE tenant_id = ${tenantId} AND profile_id = ${profileId}
+      AND platform = ${platform}
+      AND platform_account_ref LIKE ${`${prefix}%`}
+    ORDER BY updated_at DESC
+    LIMIT 1
+  `);
+
+  const found = rows<AccountRow>(result)[0];
+  return found ? toAccount(found) : null;
+}
+
+/**
+ * The first enabled Telegram destination for a bot account. Publishing targets
+ * an account (a bot), but Telegram needs a chat, which lives in destinations.
+ */
+export async function firstTelegramDestination(accountId: string): Promise<string | null> {
+  const result = await db.execute(sql`
+    SELECT d.chat_id
+    FROM accounts a
+    JOIN telegram_connections tc
+      ON tc.bot_id = a.platform_account_ref AND tc.tenant_id = a.tenant_id
+    JOIN telegram_destinations d
+      ON d.connection_id = tc.id AND d.tenant_id = a.tenant_id
+    WHERE a.id = ${accountId} AND a.platform = 'telegram' AND d.enabled = true
+    LIMIT 1
+  `);
+  return rows<{ chat_id: string }>(result)[0]?.chat_id ?? null;
+}
+
 export async function storeCredential(
   accountId: string,
   credential: ProviderCredential

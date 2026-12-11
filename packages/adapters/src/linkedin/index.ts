@@ -15,6 +15,7 @@ import {
   type PublishResult,
   type PostDraft,
   type PostTarget,
+  type ResolvedMedia,
   type ValidationIssue,
 } from '../types';
 
@@ -210,6 +211,146 @@ function displayName(profile: LinkedInProfile): string {
   return profile.name || full || `LinkedIn member ${profile.sub}`;
 }
 
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
+
+interface ImageUploadResult {
+  asset?: string;
+  error?: { code: string; message: string };
+}
+
+/**
+ * Register, upload and return the digital-media asset URN for one image.
+ *
+ * This is the legacy `/v2/assets` flow the text post already uses, kept on the
+ * legacy API rather than mixing in `/rest/images`. A timeout is ambiguous: the
+ * asset may exist, so the caller reports `pending` and never retries blindly.
+ */
+async function uploadImage(
+  token: string,
+  memberRef: string,
+  media: ResolvedMedia
+): Promise<ImageUploadResult> {
+  const bytes = media.bytes;
+  if (!bytes || bytes.length === 0) {
+    return { error: { code: 'validation_failed', message: 'The image could not be read.' } };
+  }
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    return {
+      error: { code: 'platform_limitation', message: 'LinkedIn accepts images up to 8 MB.' },
+    };
+  }
+
+  const contentType = (media.contentType ?? '').toLowerCase();
+  if (!ALLOWED_IMAGE_TYPES.has(contentType)) {
+    return {
+      error: {
+        code: 'platform_limitation',
+        message: 'LinkedIn accepts JPEG, PNG or GIF images.',
+      },
+    };
+  }
+
+  let registered: Response;
+  try {
+    registered = await fetch(`${API}/v2/assets?action=registerUpload`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        'X-Restli-Protocol-Version': '2.0.0',
+      },
+      body: JSON.stringify({
+        registerUploadRequest: {
+          recipes: ['urn:li:digitalmediaRecipe:feedshare-image'],
+          owner: authorUrn(memberRef),
+          serviceRelationships: [
+            { relationshipType: 'OWNER', identifier: 'urn:li:userGeneratedContent' },
+          ],
+        },
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    return {
+      error: {
+        code: 'provider_unavailable',
+        message: `No response from LinkedIn: ${(error as Error).message}. The post may exist — check before retrying.`,
+      },
+    };
+  }
+
+  if (registered.status === 401) {
+    return {
+      error: { code: 'auth_expired', message: 'LinkedIn rejected the token. Reconnect the account.' },
+    };
+  }
+  if (!registered.ok) {
+    const detail = (await registered.text().catch(() => '')).slice(0, 300);
+    return {
+      error: {
+        code: registered.status === 403 ? 'platform_limitation' : 'provider_rejected',
+        message: `LinkedIn refused the image upload (${registered.status}). ${detail}`.trim(),
+      },
+    };
+  }
+
+  const payload = (await registered.json().catch(() => null)) as
+    | {
+        value?: {
+          uploadMechanism?: Record<string, { uploadUrl?: string }>;
+          asset?: string;
+        };
+      }
+    | null;
+
+  const mechanism = payload?.value?.uploadMechanism
+    ? Object.values(payload.value.uploadMechanism)[0]
+    : undefined;
+  const uploadUrl = mechanism?.uploadUrl;
+  const asset = payload?.value?.asset;
+
+  if (!uploadUrl || !asset) {
+    return {
+      error: { code: 'provider_unavailable', message: 'LinkedIn did not return an upload target.' },
+    };
+  }
+
+  let uploaded: Response;
+  try {
+    uploaded = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': contentType,
+      },
+      body: new Uint8Array(bytes),
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    return {
+      error: {
+        code: 'provider_unavailable',
+        message: `Uploading the image failed: ${(error as Error).message}. The post may exist — check before retrying.`,
+      },
+    };
+  }
+
+  if (!uploaded.ok) {
+    const detail = (await uploaded.text().catch(() => '')).slice(0, 300);
+    return {
+      error: {
+        code: uploaded.status === 401 ? 'auth_expired' : 'provider_rejected',
+        message: `LinkedIn refused the image (${uploaded.status}). ${detail}`.trim(),
+      },
+    };
+  }
+
+  return { asset };
+}
+
 export const linkedinAdapter: PlatformAdapter = {
   key: 'linkedin',
 
@@ -218,9 +359,8 @@ export const linkedinAdapter: PlatformAdapter = {
     // No inbox: messaging is not in our scopes, so the UI must not offer it.
     inbox: false,
     analytics: false,
-    // Text only until the image upload flow is proven.
-    media: { maxItems: 0, images: false, video: false, maxBytes: 0 },
-    postTypes: ['text'],
+    media: { maxItems: 1, images: true, video: false, maxBytes: 8 * 1024 * 1024 },
+    postTypes: ['text', 'image'],
     features: {
       typing: false,
       readReceipts: false,
@@ -305,11 +445,17 @@ export const linkedinAdapter: PlatformAdapter = {
 
     async execute(
       target: PostTarget,
-      _media,
+      media: ResolvedMedia[],
       cred: Credential
     ): Promise<PublishResult> {
       const text = target.content?.trim() ?? '';
-      if (!text) {
+      const image = (media ?? []).find(
+        (item) =>
+          Boolean(item.bytes && item.bytes.length > 0) &&
+          (item.contentType ?? '').toLowerCase().startsWith('image/')
+      );
+
+      if (!text && !image) {
         return {
           status: 'pending',
           error: { code: 'validation_failed', message: 'Nothing to publish.' },
@@ -330,13 +476,24 @@ export const linkedinAdapter: PlatformAdapter = {
           ? 'PUBLIC'
           : 'CONNECTIONS';
 
+      // An image is uploaded first; the post then references its asset URN.
+      let assetUrn: string | null = null;
+      if (image) {
+        const result = await uploadImage(cred.token, memberRef, image);
+        if (result.error) {
+          return { status: 'pending', error: result.error };
+        }
+        assetUrn = result.asset ?? null;
+      }
+
       const body = {
         author: authorUrn(memberRef),
         lifecycleState: 'PUBLISHED',
         specificContent: {
           'com.linkedin.ugc.ShareContent': {
             shareCommentary: { text },
-            shareMediaCategory: 'NONE',
+            shareMediaCategory: assetUrn ? 'IMAGE' : 'NONE',
+            ...(assetUrn ? { media: [{ status: 'READY', media: assetUrn }] } : {}),
           },
         },
         visibility: { 'com.linkedin.ugc.MemberNetworkVisibility': visibility },

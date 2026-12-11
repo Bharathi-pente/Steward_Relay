@@ -9,9 +9,13 @@ import type {
   NormalizedEvent,
   OutboundMessage,
   PlatformAdapter,
+  PublishResult,
+  PostDraft,
+  PostTarget,
   RawConversation,
   RawMessage,
   SentMessage,
+  ValidationIssue,
 } from '../types';
 
 /**
@@ -135,6 +139,51 @@ export const telegramAdapter: PlatformAdapter = {
     async disconnect(): Promise<void> {
       // Revoke the webhook; the credential row is deleted by the caller.
       // Nothing else to do: Telegram has no server-side session to end.
+    },
+  },
+
+  publish: {
+    async validate(draft: PostDraft): Promise<ValidationIssue[]> {
+      const issues: ValidationIssue[] = [];
+      if (!draft.content?.trim()) {
+        issues.push({ field: 'content', message: 'Telegram needs text to publish.' });
+      }
+      return issues;
+    },
+
+    async execute(
+      target: PostTarget,
+      _media,
+      cred: Credential
+    ): Promise<PublishResult> {
+      const text = target.content?.trim() ?? '';
+      if (!text) {
+        return {
+          status: 'pending',
+          error: { code: 'validation_failed', message: 'Nothing to publish.' },
+        };
+      }
+
+      const chatId = String(target.options?.chatId ?? '');
+      if (!chatId) {
+        return {
+          status: 'pending',
+          error: { code: 'not_connected', message: 'No Telegram chat connected for this bot.' },
+        };
+      }
+
+      try {
+        const sent = await call<{ message_id: number }>(cred.token, 'sendMessage', {
+          chat_id: chatId,
+          text,
+        });
+        return { status: 'published', platformPostRef: String(sent.message_id) };
+      } catch (error) {
+        return {
+          status: 'pending',
+          error: { code: 'provider_rejected', message: (error as Error).message },
+        };
+      }
     },
   },
 

@@ -41,6 +41,14 @@ export default function EnvironmentDocsPage() {
             [<Mono>LINKEDIN_CLIENT_SECRET</Mono>, 'app client secret', 'web', 'Sealed; never returned'],
             [<Mono>LINKEDIN_REDIRECT_URI</Mono>, 'https://…/api/v1/connect/linkedin/callback', 'web', 'HTTPS; must match the portal exactly'],
             [<Mono>LINKEDIN_SCOPES</Mono>, 'openid profile w_member_social', 'web', 'Identity plus publishing'],
+            [<Mono>SLACK_CLIENT_ID</Mono>, 'app client id', 'web', 'Optional — Channels → Slack configuration wins'],
+            [<Mono>SLACK_CLIENT_SECRET</Mono>, 'app client secret', 'web', 'Sealed; never returned'],
+            [<Mono>SLACK_REDIRECT_URI</Mono>, 'https://…/api/v1/connect/slack/callback', 'web', 'HTTPS; exact match in Slack'],
+            [<Mono>SLACK_SCOPES</Mono>, 'chat:write,channels:read,channels:history,…', 'web', 'Bot scopes requested at install'],
+            [<Mono>DISCORD_CLIENT_ID</Mono>, 'app client id', 'web', 'Optional — Channels → Discord configuration wins'],
+            [<Mono>DISCORD_CLIENT_SECRET</Mono>, 'app client secret', 'web', 'Sealed; never returned'],
+            [<Mono>DISCORD_REDIRECT_URI</Mono>, 'https://…/api/v1/connect/discord/callback', 'web', 'Must match the Discord portal'],
+            [<Mono>DISCORD_BOT_TOKEN</Mono>, 'operator bot token', 'web, worker', 'Set in Channels → Discord (sealed); env is a fallback'],
             [<Mono>WORKER_CONCURRENCY</Mono>, '5', 'worker', 'Queue consumer concurrency'],
             [<Mono>ANALYTICS_CONCURRENCY</Mono>, '5', 'worker', 'Analytics sync concurrency'],
             [<Mono>INGRESS_PORT</Mono>, '4000', 'ingress', 'Webhook listener port'],
@@ -79,6 +87,10 @@ npm run tunnel:ingress   # tunnels the ingress on :4000`}</Code>
           <li>
             Channel secrets (Telegram, iMessage) are set when connecting the channel, not only in{' '}
             <Mono>.env</Mono>.
+          </li>
+          <li>
+            Slack and Discord apps are configured in <Link href="/channels">Channels</Link>. The
+            Discord bot token can be changed there too — no <Mono>.env</Mono> edit or restart.
           </li>
         </ul>
       </Section>

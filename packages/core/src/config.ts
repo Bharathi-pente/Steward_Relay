@@ -58,6 +58,18 @@ const schema = z.object({
   LINKEDIN_REDIRECT_URI: z.string().url().optional(),
   LINKEDIN_SCOPES: z.string().optional(),
 
+  /** Slack operator application (signing secret is in the channel block). */
+  SLACK_CLIENT_ID: z.string().optional(),
+  SLACK_CLIENT_SECRET: z.string().optional(),
+  SLACK_REDIRECT_URI: z.string().url().optional(),
+  SLACK_SCOPES: z.string().optional(),
+
+  /** Discord operator bot. Optional: Relay runs without it. */
+  DISCORD_CLIENT_ID: z.string().optional(),
+  DISCORD_CLIENT_SECRET: z.string().optional(),
+  DISCORD_BOT_TOKEN: z.string().optional(),
+  DISCORD_REDIRECT_URI: z.string().url().optional(),
+
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
   ANALYTICS_CONCURRENCY: z.coerce.number().int().positive().default(5),
   INGRESS_PORT: z.coerce.number().int().positive().default(4000),

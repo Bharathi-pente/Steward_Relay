@@ -6,6 +6,7 @@ import {
   listImessageConnections,
   listImessageContacts,
   listTelegramConnections,
+  publicBaseUrl,
 } from '@relay/core';
 import { requireSession } from '@/lib/session';
 import type { ConnectionView } from './telegram-panel';
@@ -26,10 +27,16 @@ export const dynamic = 'force-dynamic';
 export default async function ChannelsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ linkedin?: string; reason?: string }>;
+  searchParams: Promise<{
+    linkedin?: string;
+    slack?: string;
+    discord?: string;
+    reason?: string;
+    accountId?: string;
+  }>;
 }) {
   const session = await requireSession();
-  const { linkedin, reason } = await searchParams;
+  const { linkedin, slack, discord, reason } = await searchParams;
 
   // Disconnected rows must be listed too: their bot id stays reserved, so this
   // page is the only place a reconnect can be offered.
@@ -137,17 +144,74 @@ export default async function ChannelsPage({
         process.env.LINKEDIN_REDIRECT_URI
     );
 
+  // Slack and Discord are publishing channels too. One account per selected
+  // destination, created pending by the OAuth callback and activated by the
+  // channel picker.
+  const slackAccounts = accounts
+    .filter((account) => account.platform === 'slack')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      platformAccountRef: account.platformAccountRef,
+    }));
+
+  const discordAccounts = accounts
+    .filter((account) => account.platform === 'discord')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      platformAccountRef: account.platformAccountRef,
+    }));
+
+  const [slackApp, discordApp] = await Promise.all([
+    getOAuthApp(session.scope.tenantId, 'slack'),
+    getOAuthApp(session.scope.tenantId, 'discord'),
+  ]);
+
+  const slackConfigured =
+    Boolean(slackApp) ||
+    Boolean(
+      process.env.SLACK_CLIENT_ID &&
+        process.env.SLACK_CLIENT_SECRET &&
+        process.env.SLACK_REDIRECT_URI
+    );
+
+  const discordConfigured =
+    Boolean(discordApp) ||
+    Boolean(
+      process.env.DISCORD_CLIENT_ID &&
+        process.env.DISCORD_CLIENT_SECRET &&
+        process.env.DISCORD_REDIRECT_URI &&
+        process.env.DISCORD_BOT_TOKEN
+    );
+
   const appUrl = process.env.APP_URL ?? '';
+  const baseUrl = appUrl.replace(/\/$/, '');
   const suggestedRedirect = appUrl.startsWith('https://')
-    ? `${appUrl.replace(/\/$/, '')}/api/v1/connect/linkedin/callback`
+    ? `${baseUrl}/api/v1/connect/linkedin/callback`
     : '';
+  const slackRedirect = appUrl.startsWith('https://')
+    ? `${baseUrl}/api/v1/connect/slack/callback`
+    : '';
+  const discordRedirect = appUrl.startsWith('https://')
+    ? `${baseUrl}/api/v1/connect/discord/callback`
+    : '';
+
+  // Slack events are received by the ingress, not the web app.
+  const slackEventsUrl = `${publicBaseUrl()}/api/webhooks/slack`;
 
   return (
     <div className="page">
       <div className="topbar">
         <h2>Channels</h2>
         <span className="sub">
-          {live.length === 0 && imessageLive.length === 0 && linkedinAccounts.length === 0
+          {live.length === 0 &&
+          imessageLive.length === 0 &&
+          linkedinAccounts.length === 0 &&
+          slackAccounts.length === 0 &&
+          discordAccounts.length === 0
             ? 'Nothing connected yet'
             : [
                 live.length > 0
@@ -159,6 +223,8 @@ export default async function ChannelsPage({
                 linkedinAccounts.length > 0
                   ? `LinkedIn ${linkedinAccounts.length} publishing`
                   : null,
+                slackAccounts.length > 0 ? `Slack ${slackAccounts.length}` : null,
+                discordAccounts.length > 0 ? `Discord ${discordAccounts.length}` : null,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -186,6 +252,28 @@ export default async function ChannelsPage({
         </div>
       ) : null}
 
+      {slack === 'pick' ? (
+        <div className="note info" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Slack installed. Select a channel in the Slack card to activate it.</span>
+        </div>
+      ) : null}
+      {slack === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Slack connection failed ({reason ?? 'unknown'}). Nothing was saved.</span>
+        </div>
+      ) : null}
+
+      {discord === 'pick' ? (
+        <div className="note info" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Discord installed. Select a channel in the Discord card to activate it.</span>
+        </div>
+      ) : null}
+      {discord === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Discord connection failed ({reason ?? 'unknown'}). Nothing was saved.</span>
+        </div>
+      ) : null}
+
       <ChannelsBoard
         telegram={channels}
         imessage={imessage}
@@ -196,6 +284,22 @@ export default async function ChannelsPage({
           redirectUri: linkedinApp?.redirectUri,
         }}
         suggestedRedirect={suggestedRedirect}
+        slack={slackAccounts}
+        slackApp={{
+          configured: slackConfigured,
+          clientId: slackApp?.clientId,
+          redirectUri: slackApp?.redirectUri,
+        }}
+        slackRedirect={slackRedirect}
+        slackEventsUrl={slackEventsUrl}
+        discord={discordAccounts}
+        discordApp={{
+          configured: discordConfigured,
+          clientId: discordApp?.clientId,
+          redirectUri: discordApp?.redirectUri,
+          hasBotToken: discordApp?.hasBotToken ?? Boolean(process.env.DISCORD_BOT_TOKEN),
+        }}
+        discordRedirect={discordRedirect}
       />
     </div>
   );

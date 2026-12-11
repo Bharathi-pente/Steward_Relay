@@ -10,6 +10,9 @@ import {
   db,
   deliverOnce,
   enqueue,
+  firstTelegramDestination,
+  ingestEvent,
+  listPostMedia,
   markApplied,
   QUEUE_NAMES,
   readCredential,
@@ -95,12 +98,65 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
     return;
   }
 
+  // One post can have several legs; resolve its media once.
+  const mediaCache = new Map<
+    string,
+    Array<{ url: string; contentType?: string; bytes: Buffer }>
+  >();
+  async function mediaForPost(postId: string) {
+    const cached = mediaCache.get(postId);
+    if (cached) return cached;
+
+    const assets = await listPostMedia(postId);
+    const media = assets
+      .filter((asset) => asset.bytes.length > 0)
+      .map((asset) => ({
+        url: asset.publicUrl ?? '',
+        contentType: asset.contentType,
+        bytes: asset.bytes,
+      }));
+
+    mediaCache.set(postId, media);
+    return media;
+  }
+
   for (const leg of legs) {
     try {
       const adapter = resolve(leg.platform);
-      const credential = await readCredential(leg.accountId);
 
-      const result = await adapter.publish!.execute(
+      // A declared publish capability without an implementation must fail the
+      // leg, not crash the worker (Telegram is inbox-only today).
+      if (!adapter.publish) {
+        await updateTargetStatus({
+          postId: leg.postId,
+          accountId: leg.accountId,
+          status: 'failed',
+          errorMessage: 'This channel does not support publishing yet.',
+        });
+        continue;
+      }
+
+      const credential = await readCredential(leg.accountId);
+      const media = await mediaForPost(leg.postId);
+
+      // Telegram publishes to a chat, not to the bot account. Use the first
+      // enabled destination; fail clearly when none is connected.
+      let chatId: string | undefined;
+      if (leg.platform === 'telegram') {
+        const destination = await firstTelegramDestination(leg.accountId);
+        if (!destination) {
+          await updateTargetStatus({
+            postId: leg.postId,
+            accountId: leg.accountId,
+            status: 'failed',
+            errorMessage: 'No Telegram chat connected. Add one in Channels → Telegram.',
+          });
+          continue;
+        }
+        chatId = destination;
+      }
+
+      const result = await adapter.publish.execute(
         {
           postId: leg.postId,
           accountId: leg.accountId,
@@ -108,9 +164,13 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
           // The content and audience travel with the leg; an adapter that does
           // not use them simply ignores them.
           content: leg.content ?? undefined,
-          options: { visibility: leg.visibility ?? undefined },
+          options: {
+            visibility: leg.visibility ?? undefined,
+            accountRef: leg.accountRef,
+            chatId,
+          },
         },
-        [],
+        media,
         { token: credential.token, accountRef: credential.accountRef }
       );
 
@@ -236,6 +296,226 @@ async function sweep(): Promise<void> {
   }
 }
 
+/**
+ * Slack inbound fallback.
+ *
+ * The Events API needs a verified public URL per app; a pull loop works with
+ * just `channels:history` and bot membership, exactly like Telegram's
+ * `getUpdates` fallback. It reads the connected channel's recent history and
+ * feeds non-bot messages into the same ingest → apply pipeline.
+ *
+ * In-memory cursor per account; a restart re-reads the last page and dedupes on
+ * the provider message id, so nothing is applied twice.
+ */
+const slackCursor = new Map<string, string>();
+
+async function pollSlackInbound(): Promise<{ processed: number }> {
+  const result = (await db.execute(sql`
+    SELECT id, platform_account_ref FROM accounts
+    WHERE platform = 'slack' AND status = 'active'
+  `)) as unknown as {
+    rows: Array<{ id: string; platform_account_ref: string }>;
+  };
+
+  let processed = 0;
+
+  for (const account of result.rows) {
+    const [teamId, channelId] = account.platform_account_ref.split(':');
+    if (!teamId || !channelId || channelId === 'unselected') continue;
+
+    let credential;
+    try {
+      credential = await readCredential(account.id);
+    } catch {
+      continue;
+    }
+
+    const params = new URLSearchParams({ channel: channelId, limit: '20' });
+    const cursor = slackCursor.get(account.id);
+    if (cursor) params.set('oldest', cursor);
+
+    let payload: {
+      ok?: boolean;
+      messages?: Array<{
+        ts?: string;
+        text?: string;
+        user?: string;
+        bot_id?: string;
+        subtype?: string;
+      }>;
+    };
+    try {
+      const response = await fetch(
+        `https://slack.com/api/conversations.history?${params.toString()}`,
+        {
+          headers: { authorization: `Bearer ${credential.token}` },
+          signal: AbortSignal.timeout(15_000),
+        }
+      );
+      payload = (await response.json()) as typeof payload;
+    } catch {
+      continue;
+    }
+
+    if (!payload.ok || !payload.messages?.length) continue;
+
+    // History is newest-first; ingest oldest-first.
+    for (const message of [...payload.messages].reverse()) {
+      if (!message.ts || !message.text || message.bot_id || message.subtype) continue;
+
+      const eventId = `slack_${teamId}_${channelId}_${message.ts}`;
+      const eventPayload = {
+        type: 'event_callback',
+        event_id: eventId,
+        event_time: Number(message.ts.split('.')[0]),
+        team_id: teamId,
+        event: {
+          type: 'message',
+          channel: channelId,
+          channel_type: 'channel',
+          user: message.user,
+          text: message.text,
+          ts: message.ts,
+        },
+      };
+
+      try {
+        const outcome = await ingestEvent({
+          id: eventId,
+          platform: 'slack',
+          eventName: 'message.received',
+          payload: eventPayload,
+        });
+        if (outcome !== 'duplicate') {
+          await enqueue(QUEUE_NAMES.applyEvent, eventId);
+          processed += 1;
+        }
+      } catch (error) {
+        log(`slack ingest failed ${eventId}: ${msg(error)}`);
+      }
+    }
+
+    // Advance the cursor to the newest message seen.
+    const newest = payload.messages[0]?.ts;
+    if (newest) slackCursor.set(account.id, newest);
+  }
+
+  return { processed };
+}
+
+/**
+ * Discord inbound fallback.
+ *
+ * Same idea as Slack: Discord has no inbound HTTP webhook for ordinary chat,
+ * and a Gateway connection needs privileged intents. With View Channel + Read
+ * Message History the bot can read channel messages over REST, so we poll them
+ * and feed the same ingest → apply pipeline. This makes the Inbox work without
+ * the Gateway worker.
+ */
+const discordCursor = new Map<string, string>();
+const discordEmptyWarned = new Set<string>();
+
+async function pollDiscordInbound(): Promise<{ processed: number }> {
+  const result = (await db.execute(sql`
+    SELECT id, platform_account_ref FROM accounts
+    WHERE platform = 'discord' AND status = 'active'
+  `)) as unknown as {
+    rows: Array<{ id: string; platform_account_ref: string }>;
+  };
+
+  let processed = 0;
+
+  for (const account of result.rows) {
+    const [guildId, channelId] = account.platform_account_ref.split(':');
+    if (!guildId || !channelId || channelId === 'unselected') continue;
+
+    let credential;
+    try {
+      credential = await readCredential(account.id);
+    } catch {
+      continue;
+    }
+
+    const params = new URLSearchParams({ limit: '20' });
+    const cursor = discordCursor.get(account.id);
+    if (cursor) params.set('after', cursor);
+
+    let messages: Array<{
+      id?: string;
+      content?: string;
+      timestamp?: string;
+      webhook_id?: string;
+      author?: { id?: string; username?: string; bot?: boolean };
+    }>;
+
+    try {
+      const response = await fetch(
+        `https://discord.com/api/v10/channels/${channelId}/messages?${params.toString()}`,
+        {
+          headers: { authorization: `Bot ${credential.token}` },
+          signal: AbortSignal.timeout(15_000),
+        }
+      );
+      if (!response.ok) continue;
+      messages = (await response.json()) as typeof messages;
+    } catch {
+      continue;
+    }
+
+    if (!Array.isArray(messages) || messages.length === 0) continue;
+
+    // Discord returns newest-first; ingest oldest-first.
+    for (const message of [...messages].reverse()) {
+      if (!message.id) continue;
+      if (message.author?.bot || message.webhook_id) continue;
+
+      // Human messages arrive with empty content when the bot lacks the
+      // Message Content privileged intent. Without this hint the poller just
+      // looks like it is ignoring the channel.
+      if (!message.content) {
+        if (!discordEmptyWarned.has(account.id)) {
+          discordEmptyWarned.add(account.id);
+          log(
+            `discord: empty content from ${message.author?.username ?? 'user'} — enable Message Content Intent in the Developer Portal`
+          );
+        }
+        continue;
+      }
+
+      const eventId = `dc_${message.id}`;
+      const payload = {
+        guildId,
+        channelId,
+        messageId: message.id,
+        authorId: message.author?.id ?? '',
+        authorName: message.author?.username ?? '',
+        content: message.content,
+        createdAt: message.timestamp ?? new Date().toISOString(),
+      };
+
+      try {
+        const outcome = await ingestEvent({
+          id: eventId,
+          platform: 'discord',
+          eventName: 'message.received',
+          payload,
+        });
+        if (outcome !== 'duplicate') {
+          await enqueue(QUEUE_NAMES.applyEvent, eventId);
+          processed += 1;
+        }
+      } catch (error) {
+        log(`discord ingest failed ${eventId}: ${msg(error)}`);
+      }
+    }
+
+    const newest = messages[0]?.id;
+    if (newest) discordCursor.set(account.id, newest);
+  }
+
+  return { processed };
+}
+
 async function main(): Promise<void> {
   log(`started · concurrency ${config.WORKER_CONCURRENCY}`);
   log(`redis ${config.REDIS_URL}`);
@@ -260,6 +540,31 @@ async function main(): Promise<void> {
           })
           .catch((e) => log(`telegram poll: ${msg(e)}`)),
       3_000
+    ),
+    // Slack pull fallback: works with channels:history even when the app's
+    // Events API URL is not configured.
+    setInterval(
+      () =>
+        void pollSlackInbound()
+          .then((result) => {
+            if (result.processed > 0) {
+              log(`slack inbound: ${result.processed} new message(s)`);
+            }
+          })
+          .catch((e) => log(`slack poll: ${msg(e)}`)),
+      5_000
+    ),
+    // Discord pull fallback: REST message polling, no Gateway required.
+    setInterval(
+      () =>
+        void pollDiscordInbound()
+          .then((result) => {
+            if (result.processed > 0) {
+              log(`discord inbound: ${result.processed} new message(s)`);
+            }
+          })
+          .catch((e) => log(`discord poll: ${msg(e)}`)),
+      5_000
     ),
   ];
 

@@ -7,8 +7,10 @@ import {
   Section,
   Step,
   Steps,
+  SubHead,
   Table,
 } from '../_components/docs-ui';
+import { Flow } from '../_components/flow';
 
 export const metadata = { title: 'How Relay works · Relay Docs' };
 
@@ -71,6 +73,20 @@ export default function HowRelayWorksPage() {
         </Steps>
       </Section>
 
+      <Section title="Direct providers: pull fallbacks">
+        <p>
+          Some channels cannot push ordinary messages to us without extra setup: Slack needs a
+          verified Events URL, and Discord has no inbound HTTP webhook for chat. The worker
+          therefore polls those channels — Slack via <Mono>conversations.history</Mono>, Discord via
+          the channel messages endpoint — and feeds new non-bot messages through the same ingest →
+          apply pipeline as webhooks.
+        </p>
+        <p>
+          This is a fallback, not a second path: dedupe is on the provider message id, so a webhook
+          and a poll for the same message apply once.
+        </p>
+      </Section>
+
       <Section title="Outbound: you send a reply">
         <p>
           A send is <Mono>{'POST /api/v1/conversations/{id}/messages'}</Mono> with an{' '}
@@ -129,6 +145,233 @@ export default function HowRelayWorksPage() {
         <p>
           Read the full API surface in the <Link href="/docs/api">API reference</Link>.
         </p>
+      </Section>
+
+      <Section title="Flow diagrams">
+        <SubHead>Whole application</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Inbound — platform → Relay → you',
+              items: [
+                { title: 'Channels', sub: 'Telegram · Slack · Discord · iMessage', tone: 'primary' },
+                { title: 'Ingress / poll', sub: 'verify · dedupe · 2xx', tone: 'primary' },
+                { title: 'webhook_events', sub: 'Postgres + Redis queue' },
+                { title: 'Worker apply', sub: 'parse → upsert' },
+                { title: 'Inbox + webhooks', sub: '/inbox · signed events', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Outbound — you → Relay → platform',
+              items: [
+                { title: 'Your app / UI', sub: 'token or session' },
+                { title: '/api/v1', sub: 'validate · idempotency', tone: 'primary' },
+                { title: 'posts + targets', sub: 'post header + legs' },
+                { title: 'Worker dispatch', sub: 'media · velocity' },
+                { title: 'Adapter → platform', sub: 'send / publish', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Storage',
+              connectors: false,
+              items: [
+                { title: 'Postgres', sub: 'source of truth' },
+                { title: 'Redis', sub: 'queues (BullMQ)' },
+                { title: 'S3 / MinIO', sub: 'media bytes' },
+              ],
+            },
+          ]}
+          caption="Relay is the only process that talks to a platform in either direction. A 2xx means accepted, not delivered; delivery truth arrives as an event."
+        />
+
+        <SubHead>Telegram</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Connect',
+              items: [
+                { title: '@BotFather', sub: 'bot token', tone: 'primary' },
+                { title: 'Channels → Telegram', sub: 'validate getMe' },
+                { title: 'account + vault', sub: 'sealed token' },
+                { title: 'chat destination', sub: 'enable chat' },
+                { title: 'webhook / pull', sub: 'setWebhook or getUpdates' },
+              ],
+            },
+            {
+              label: 'Publish',
+              items: [
+                { title: 'Publish / API', sub: 'post + leg' },
+                { title: 'Worker dispatch', sub: 'first enabled chat' },
+                { title: 'Bot API', sub: 'sendMessage', tone: 'ok' },
+                { title: 'Telegram chat', sub: 'members' },
+              ],
+            },
+            {
+              label: 'Inbound',
+              items: [
+                { title: 'Telegram', sub: 'webhook / getUpdates', tone: 'primary' },
+                { title: 'Ingress', sub: 'verify secret' },
+                { title: 'webhook_events', sub: 'dedupe by update id' },
+                { title: 'Worker apply', sub: 'parse update' },
+                { title: 'Inbox', sub: 'conversation', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Reply',
+              items: [
+                { title: 'Inbox composer', sub: 'session' },
+                { title: 'Adapter send', sub: 'sendMessage' },
+                { title: 'Telegram chat', sub: 'queued → sent', tone: 'ok' },
+              ],
+            },
+          ]}
+          caption="Telegram is two-way. The webhook and the polling fallback feed the same pipeline; only one path is active per connection."
+        />
+
+        <SubHead>iMessage</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Connect',
+              items: [
+                { title: 'LoopMessage', sub: 'org API key', tone: 'primary' },
+                { title: 'Channels → iMessage', sub: 'key + webhook secret' },
+                { title: 'account + vault', sub: 'sealed key' },
+              ],
+            },
+            {
+              label: 'Inbound',
+              items: [
+                { title: 'Contact', sub: 'iMessage', tone: 'primary' },
+                { title: 'LoopMessage', sub: 'sandbox' },
+                { title: 'Ingress', sub: '/imessage/:id · secret' },
+                { title: 'Worker apply', sub: 'parse + upsert' },
+                { title: 'Inbox', sub: 'conversation', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Reply',
+              items: [
+                { title: 'Inbox composer', sub: 'inside 24h window' },
+                { title: 'Adapter send', sub: 'LoopMessage API' },
+                { title: 'Contact', sub: 'iMessage', tone: 'ok' },
+              ],
+            },
+          ]}
+          caption="iMessage is the LoopMessage sandbox: inbox only, text only, five contacts, and free-form replies inside a 24-hour window."
+        />
+
+        <SubHead>Slack</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Connect',
+              items: [
+                { title: 'Slack app', sub: 'client id + secret', tone: 'primary' },
+                { title: 'Channels → Slack', sub: 'OAuth install' },
+                { title: 'pick channel', sub: 'team:channel' },
+                { title: 'account + vault', sub: 'sealed bot token' },
+              ],
+            },
+            {
+              label: 'Publish',
+              items: [
+                { title: 'Publish / API', sub: 'post + leg' },
+                { title: 'Worker dispatch', sub: 'channel id' },
+                { title: 'Slack Web API', sub: 'chat.postMessage', tone: 'ok' },
+                { title: 'Slack channel', sub: 'members' },
+              ],
+            },
+            {
+              label: 'Inbound',
+              items: [
+                { title: 'Slack channel', sub: 'human message', tone: 'primary' },
+                { title: 'Events / poll', sub: 'message.channels or 5s poll' },
+                { title: 'Ingress or worker', sub: 'verify · dedupe' },
+                { title: 'Worker apply', sub: 'parse + upsert' },
+                { title: 'Inbox', sub: 'conversation', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Reply',
+              items: [
+                { title: 'Inbox composer', sub: 'session' },
+                { title: 'Adapter send', sub: 'chat.postMessage' },
+                { title: 'Slack channel', sub: 'posted', tone: 'ok' },
+              ],
+            },
+          ]}
+          caption="Slack works with polling alone (channels:history). The Events API is optional and, when configured, feeds the same pipeline with dedupe."
+        />
+
+        <SubHead>Discord</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Connect',
+              items: [
+                { title: 'Discord app', sub: 'client + bot token', tone: 'primary' },
+                { title: 'Channels → Discord', sub: 'app + Bot token field' },
+                { title: 'OAuth install', sub: 'guild consent' },
+                { title: 'pick channel', sub: 'guild:channel' },
+                { title: 'account + vault', sub: 'sealed bot token' },
+              ],
+            },
+            {
+              label: 'Publish',
+              items: [
+                { title: 'Publish / API', sub: 'post + leg' },
+                { title: 'Worker dispatch', sub: 'channel id' },
+                { title: 'Discord REST', sub: 'POST /messages', tone: 'ok' },
+                { title: 'Discord channel', sub: 'members' },
+              ],
+            },
+            {
+              label: 'Inbound',
+              items: [
+                { title: 'Discord channel', sub: 'human message', tone: 'primary' },
+                { title: 'Worker poll', sub: 'GET /messages · 5s' },
+                { title: 'webhook_events', sub: 'dedupe by message id' },
+                { title: 'Worker apply', sub: 'parse + upsert' },
+                { title: 'Inbox', sub: 'conversation', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Reply',
+              items: [
+                { title: 'Inbox composer', sub: 'session' },
+                { title: 'Adapter send', sub: 'REST /messages' },
+                { title: 'Discord channel', sub: 'posted', tone: 'ok' },
+              ],
+            },
+          ]}
+          caption="Discord requires the Message Content intent to read human text. Relay polls the channel over REST, so no Gateway connection is needed."
+        />
+
+        <SubHead>LinkedIn</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Connect',
+              items: [
+                { title: 'LinkedIn app', sub: 'client id + secret', tone: 'primary' },
+                { title: 'Channels → LinkedIn', sub: 'redirect + scopes' },
+                { title: 'OAuth consent', sub: 'w_member_social' },
+                { title: 'account + vault', sub: 'sealed member token' },
+              ],
+            },
+            {
+              label: 'Publish',
+              items: [
+                { title: 'Publish / API', sub: 'text + optional image' },
+                { title: 'Worker dispatch', sub: 'member urn' },
+                { title: 'LinkedIn assets', sub: 'register + upload' },
+                { title: 'ugcPosts', sub: 'shareMediaCategory', tone: 'ok' },
+              ],
+            },
+          ]}
+          caption="LinkedIn is publishing only — there is no inbox. Images are registered, uploaded, then referenced by the post."
+        />
       </Section>
     </>
   );

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { Fragment } from 'react';
 import {
+  clearUnread,
   conversationDeliveryState,
   listConversations,
   listMessages,
@@ -47,7 +48,6 @@ export default async function InboxPage({
   ]);
 
   const connected = connections.filter((row) => row.status === 'CONNECTED').length;
-  const unread = conversations.reduce((sum, row) => sum + row.unreadCount, 0);
 
   if (conversations.length === 0) {
     return (
@@ -70,9 +70,19 @@ export default async function InboxPage({
     );
   }
 
-  const active = c ?? conversations[0]!.id;
+  // The open thread is read. Clear before rendering so the list badge and the
+  // header total are already gone on the first paint; a genuinely new inbound
+  // message bumps the counter again.
+  const active = c && conversations.some((row) => row.id === c) ? c : conversations[0]!.id;
+  const current = conversations.find((row) => row.id === active)!;
+
+  if (current.unreadCount > 0) {
+    await clearUnread(current.id);
+    current.unreadCount = 0;
+  }
+
+  const unread = conversations.reduce((sum, row) => sum + row.unreadCount, 0);
   const messages = await listMessages(session.scope, active);
-  const current = conversations.find((row) => row.id === active) ?? conversations[0]!;
   const delivery = await conversationDeliveryState(session.scope, current.id);
 
   const account = accounts.find((row) => row.id === current.accountId);

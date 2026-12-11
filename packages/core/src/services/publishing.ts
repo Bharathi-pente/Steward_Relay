@@ -4,6 +4,7 @@ import type { Scope } from './scope';
 import { assertProfile } from './scope';
 import { ConflictError, NotFoundError, hashContent } from './profiles';
 import { assertAccountsOwned } from './accounts';
+import { assertMediaOwned, promoteAssets } from './media';
 
 /**
  * Publishing.
@@ -26,6 +27,7 @@ export interface PostView {
   publishedAt: string | null;
   errorMessage: string | null;
   targets: PostTargetView[];
+  media: PostMediaView[];
 }
 
 export interface PostTargetView {
@@ -35,6 +37,13 @@ export interface PostTargetView {
   platformUrl: string | null;
   errorMessage: string | null;
   attempts: number;
+}
+
+export interface PostMediaView {
+  id: string;
+  contentType: string;
+  kind: string;
+  url: string | null;
 }
 
 /**
@@ -73,6 +82,7 @@ export async function createPost(input: {
   timezone?: string;
   /** Optional audience; channels that do not support one ignore it. */
   visibility?: string | null;
+  mediaAssetIds?: string[];
   platforms: Array<{ accountId: string; platform: string }>;
 }): Promise<PostView> {
   assertProfile(input.scope, input.profileId);
@@ -80,8 +90,9 @@ export async function createPost(input: {
   if (input.platforms.length === 0) {
     throw new ConflictError('Select at least one connected account.');
   }
-  if (!input.content?.trim() && input.platforms.length === 0) {
-    throw new ConflictError('Add text or media to the post.');
+  const mediaAssetIds = input.mediaAssetIds ?? [];
+  if (!input.content?.trim() && mediaAssetIds.length === 0) {
+    throw new ConflictError('Add text or an image to the post.');
   }
   if (input.mode === 'time' && (!input.scheduledFor || !input.timezone)) {
     throw new ConflictError('An exact-time post needs both scheduledFor and timezone.');
@@ -98,6 +109,10 @@ export async function createPost(input: {
     if (duplicate) {
       return getPost(input.scope, duplicate.postId);
     }
+  }
+
+  if (mediaAssetIds.length > 0) {
+    await assertMediaOwned(input.scope, mediaAssetIds);
   }
 
   const status =
@@ -125,6 +140,15 @@ export async function createPost(input: {
       ON CONFLICT (post_id, account_id) DO NOTHING
     `);
   }
+
+  for (let position = 0; position < mediaAssetIds.length; position += 1) {
+    await db.execute(sql`
+      INSERT INTO post_media (post_id, asset_id, position)
+      VALUES (${postId}, ${mediaAssetIds[position]}, ${position})
+      ON CONFLICT (post_id, asset_id) DO NOTHING
+    `);
+  }
+  if (mediaAssetIds.length > 0) await promoteAssets(input.scope, mediaAssetIds);
 
   return getPost(input.scope, postId);
 }
@@ -176,6 +200,14 @@ export async function getPost(scope: Scope, postId: string): Promise<PostView> {
     FROM post_targets WHERE post_id = ${postId} ORDER BY platform
   `);
 
+  const mediaResult = await db.execute(sql`
+    SELECT pm.asset_id, ma.content_type, ma.kind, ma.public_url
+    FROM post_media pm
+    JOIN media_assets ma ON ma.id = pm.asset_id
+    WHERE pm.post_id = ${postId}
+    ORDER BY pm.position
+  `);
+
   return {
     id: post.id,
     profileId: post.profile_id,
@@ -186,6 +218,17 @@ export async function getPost(scope: Scope, postId: string): Promise<PostView> {
     timezone: post.timezone,
     publishedAt: post.published_at,
     errorMessage: post.error_message,
+    media: rows<{
+      asset_id: string;
+      content_type: string;
+      kind: string;
+      public_url: string | null;
+    }>(mediaResult).map((m) => ({
+      id: m.asset_id,
+      contentType: m.content_type,
+      kind: m.kind,
+      url: m.public_url,
+    })),
     targets: rows<TargetRow>(targets).map((t) => ({
       accountId: t.account_id,
       platform: t.platform,
@@ -276,6 +319,8 @@ export interface DueLeg {
   postId: string;
   accountId: string;
   platform: string;
+  /** The account's provider reference, e.g. "team:channel" / "guild:channel". */
+  accountRef: string;
   content: string | null;
   /** Audience for channels that support one; null means the channel default. */
   visibility: string | null;
@@ -307,13 +352,15 @@ export async function claimDueLegs(limit = 20): Promise<DueLeg[]> {
               (SELECT content FROM posts WHERE id = pt.post_id) AS content,
               (SELECT visibility FROM posts WHERE id = pt.post_id) AS visibility,
               (SELECT scheduled_for FROM posts WHERE id = pt.post_id) AS scheduled_for,
-              (SELECT timezone FROM posts WHERE id = pt.post_id) AS timezone
+              (SELECT timezone FROM posts WHERE id = pt.post_id) AS timezone,
+              (SELECT platform_account_ref FROM accounts WHERE id = pt.account_id) AS account_ref
   `);
 
   return rows<{
     post_id: string;
     account_id: string;
     platform: string;
+    account_ref: string;
     content: string | null;
     visibility: string | null;
     scheduled_for: string | null;
@@ -323,6 +370,7 @@ export async function claimDueLegs(limit = 20): Promise<DueLeg[]> {
     postId: r.post_id,
     accountId: r.account_id,
     platform: r.platform,
+    accountRef: r.account_ref,
     content: r.content,
     visibility: r.visibility,
     scheduledFor: r.scheduled_for,

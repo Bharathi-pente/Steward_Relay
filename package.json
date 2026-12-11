@@ -26,6 +26,7 @@
     "dev:web": "npm run dev --workspace @relay/web",
     "dev:ingress": "npm run dev --workspace @relay/ingress",
     "dev:worker": "npm run dev --workspace @relay/worker",
+    "dev:discord": "tsx apps/discord-gateway/src/index.ts",
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",

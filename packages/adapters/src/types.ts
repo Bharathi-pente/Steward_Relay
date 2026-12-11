@@ -11,7 +11,7 @@
  *      HTTP status code.
  */
 
-export type PlatformKey = 'telegram' | 'slack' | 'whatsapp' | 'imessage' | 'linkedin';
+export type PlatformKey = 'telegram' | 'slack' | 'whatsapp' | 'imessage' | 'linkedin' | 'discord';
 
 export interface AdapterCapabilities {
   publish: boolean;
@@ -184,6 +184,12 @@ export interface PostTarget {
 export interface ResolvedMedia {
   url: string;
   contentType?: string;
+  /**
+   * The bytes, when Relay already holds them. An adapter that must upload the
+   * file (LinkedIn) reads this; one that only needs a URL can ignore it.
+   */
+  bytes?: Buffer;
+  filename?: string;
 }
 
 export interface ValidationIssue {
@@ -203,6 +209,8 @@ export interface ConnectCtx {
     clientSecret: string;
     redirectUri: string;
     scopes?: string;
+    /** Operator bot token (Discord). */
+    botToken?: string;
   };
 }
 

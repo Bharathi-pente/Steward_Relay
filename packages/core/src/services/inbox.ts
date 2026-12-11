@@ -18,6 +18,8 @@ export interface Conversation {
   accountId: string;
   profileId: string;
   platform: string;
+  /** The provider's thread/channel id — what a reply must be sent to. */
+  platformThreadRef: string;
   participant: Record<string, unknown>;
   status: string;
   lastMessageAt: string;
@@ -43,6 +45,7 @@ interface ConversationRow {
   account_id: string;
   profile_id: string;
   platform: string;
+  platform_thread_ref: string;
   participant: Record<string, unknown>;
   status: string;
   last_message_at: string;
@@ -69,6 +72,7 @@ function toConversation(r: ConversationRow): Conversation {
     accountId: r.account_id,
     profileId: r.profile_id,
     platform: r.platform,
+    platformThreadRef: r.platform_thread_ref,
     participant: r.participant ?? {},
     status: r.status,
     lastMessageAt: r.last_message_at,
@@ -465,8 +469,8 @@ export async function listConversations(
   assertProfile(scope, profileId);
 
   const result = await db.execute(sql`
-    SELECT c.id, c.account_id, c.profile_id, a.platform, c.participant, c.status,
-           c.last_message_at, c.last_message_preview, c.unread_count
+    SELECT c.id, c.account_id, c.profile_id, a.platform, c.platform_thread_ref,
+           c.participant, c.status, c.last_message_at, c.last_message_preview, c.unread_count
     FROM conversations c
     JOIN accounts a ON a.id = c.account_id
     WHERE c.profile_id = ${profileId} AND c.tenant_id = ${scope.tenantId}
@@ -482,8 +486,8 @@ export async function getConversation(
   conversationId: string
 ): Promise<Conversation> {
   const result = await db.execute(sql`
-    SELECT c.id, c.account_id, c.profile_id, a.platform, c.participant, c.status,
-           c.last_message_at, c.last_message_preview, c.unread_count
+    SELECT c.id, c.account_id, c.profile_id, a.platform, c.platform_thread_ref,
+           c.participant, c.status, c.last_message_at, c.last_message_preview, c.unread_count
     FROM conversations c
     JOIN accounts a ON a.id = c.account_id
     WHERE c.id = ${conversationId} AND c.tenant_id = ${scope.tenantId}

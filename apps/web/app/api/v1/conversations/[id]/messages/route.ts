@@ -80,7 +80,13 @@ export async function POST(
       try {
         const credential = await readCredential(conversation.accountId);
         const adapter = resolve(conversation.platform);
-        const handle = (conversation.participant['handle'] as string) ?? conversation.id;
+        // Reply to the provider thread/channel, not the participant identity.
+        // Slack's participant.handle is a user id; posting to it is
+        // channel_not_found. The thread ref is the channel.
+        const handle =
+          conversation.platformThreadRef ||
+          (conversation.participant['handle'] as string | undefined) ||
+          conversation.id;
 
         const sent = await adapter.inbox!.send(
           {

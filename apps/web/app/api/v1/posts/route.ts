@@ -45,6 +45,7 @@ export const POST = handler(
       scheduledFor?: string;
       timezone?: string;
       visibility?: string;
+      mediaAssetIds?: string[];
     };
 
     if (!body.profileId || !body.accountIds?.length) {
@@ -86,7 +87,16 @@ export const POST = handler(
     }
 
     const accounts = await assertAccountsOwned(scope, body.profileId, body.accountIds);
-    const contentHash = hashContent([body.content]);
+    const mediaAssetIds = body.mediaAssetIds ?? [];
+    // The fingerprint covers media too, so image-only posts stay distinct.
+    const contentHash = hashContent([body.content, ...mediaAssetIds]);
+
+    if (!body.content?.trim() && mediaAssetIds.length === 0) {
+      throw Object.assign(new Error('Add text or an image to the post.'), {
+        status: 400,
+        code: 'validation',
+      });
+    }
 
     // Layer 3: a human double-tap. Reported as success with a link.
     for (const account of accounts) {
@@ -120,6 +130,7 @@ export const POST = handler(
       scheduledFor: body.scheduledFor,
       timezone: body.timezone,
       visibility: body.visibility ?? null,
+      mediaAssetIds,
       platforms: accounts.map((a) => ({ accountId: a.id, platform: a.platform })),
     });
 

@@ -1,5 +1,5 @@
 // Config
-export { config, type Config } from './config';
+export { config, publicBaseUrl, type Config } from './config';
 
 // Data access
 export { db, pool } from './db/client';
@@ -109,6 +109,9 @@ export {
   listAccounts,
   getAccount,
   setAccountHealth,
+  setAccountDestination,
+  findAccountByPrefix,
+  firstTelegramDestination,
   markDisconnected,
   reconcileDirectory,
   recordConnectAttempt,
@@ -156,18 +159,27 @@ export {
   findDuplicateTarget,
   type PostView,
   type PostTargetView,
+  type PostMediaView,
   type PostMode,
   type DueLeg,
 } from './services/publishing';
 export {
   recordUpload,
+  storeUpload,
+  readAssetBytes,
   getAsset,
+  assertMediaOwned,
   promoteAsset,
+  promoteAssets,
+  listPostMedia,
   pruneExpired,
   listMedia,
   checksum,
+  isSupportedImage,
   kindFromContentType,
+  MAX_IMAGE_BYTES,
   type MediaAsset,
+  type PostMediaAsset,
 } from './services/media';
 export {
   getDashboard,
@@ -223,6 +235,7 @@ export {
 } from './services/telegram';
 export {
   saveOAuthApp,
+  saveOAuthAppBotToken,
   getOAuthApp,
   getOAuthAppSecret,
   deleteOAuthApp,

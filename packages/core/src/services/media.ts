@@ -10,9 +10,18 @@ import { NotFoundError } from './profiles';
  *
  * One upload is reused across every target, so a video goes to four platforms
  * with one transfer.
+ *
+ * The POC keeps the bytes in `media_blobs` (Postgres) rather than S3: no extra
+ * service to run, and the worker can pass them straight to an adapter. The
+ * adapter contract takes bytes, not a URL, so this is the simplest honest
+ * implementation. `storage_key`/`public_url` already anticipate the S3 move.
  */
 
 const TEMP_TTL_DAYS = 7;
+
+/** LinkedIn accepts JPEG, PNG and GIF images up to 8 MB. */
+export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_CONTENT_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
 
 export interface MediaAsset {
   id: string;
@@ -25,12 +34,29 @@ export interface MediaAsset {
   status: 'temp' | 'durable' | 'deleted';
 }
 
+/** A media row resolved for the worker: metadata plus the bytes to upload. */
+export interface PostMediaAsset {
+  assetId: string;
+  kind: MediaAsset['kind'];
+  contentType: string;
+  bytes: Buffer;
+  publicUrl: string | null;
+}
+
+export function isSupportedImage(contentType: string): boolean {
+  return IMAGE_CONTENT_TYPES.has(contentType.toLowerCase());
+}
+
 export function kindFromContentType(contentType: string): MediaAsset['kind'] {
   const value = contentType.toLowerCase();
   if (value === 'image/gif') return 'gif';
   if (value.startsWith('image/')) return 'image';
   if (value.startsWith('video/')) return 'video';
   return 'document';
+}
+
+function invalid(message: string): Error {
+  return Object.assign(new Error(message), { status: 400, code: 'validation' });
 }
 
 export async function recordUpload(input: {
@@ -56,6 +82,62 @@ export async function recordUpload(input: {
   `);
 
   return toAsset(row<Record<string, unknown>>(result));
+}
+
+/**
+ * Store an uploaded image and its bytes. Validates type and size here so both
+ * the UI and the API share one rule.
+ */
+export async function storeUpload(input: {
+  tenantId: string;
+  profileId?: string | null;
+  filename: string;
+  contentType: string;
+  bytes: Buffer;
+}): Promise<MediaAsset> {
+  const contentType = input.contentType.toLowerCase();
+  if (!IMAGE_CONTENT_TYPES.has(contentType)) {
+    throw invalid('Only JPEG, PNG or GIF images are supported.');
+  }
+  if (input.bytes.length === 0) {
+    throw invalid('The file is empty.');
+  }
+  if (input.bytes.length > MAX_IMAGE_BYTES) {
+    throw invalid('Images must be 8 MB or smaller.');
+  }
+
+  const asset = await recordUpload({
+    tenantId: input.tenantId,
+    profileId: input.profileId ?? null,
+    filename: input.filename,
+    contentType,
+    bytes: input.bytes.length,
+    checksum: checksum(input.bytes),
+    storageKey: 'db:pending',
+    publicUrl: '',
+  });
+
+  const storageKey = `db:${asset.id}`;
+  const publicUrl = `/api/media/${asset.id}`;
+
+  await db.execute(sql`
+    INSERT INTO media_blobs (asset_id, data) VALUES (${asset.id}, ${input.bytes})
+    ON CONFLICT (asset_id) DO UPDATE SET data = EXCLUDED.data
+  `);
+  await db.execute(sql`
+    UPDATE media_assets SET storage_key = ${storageKey}, public_url = ${publicUrl}
+    WHERE id = ${asset.id}
+  `);
+
+  return { ...asset, storageKey, publicUrl };
+}
+
+export async function readAssetBytes(assetId: string): Promise<Buffer | null> {
+  const result = await db.execute(sql`
+    SELECT data FROM media_blobs WHERE asset_id = ${assetId} LIMIT 1
+  `);
+  const found = rows<{ data: Buffer }>(result)[0];
+  return found ? Buffer.from(found.data) : null;
 }
 
 function toAsset(r: Record<string, unknown>): MediaAsset {
@@ -84,6 +166,13 @@ export async function getAsset(scope: Scope, assetId: string): Promise<MediaAsse
   return toAsset(found);
 }
 
+/** Every id must belong to the tenant; a missing one fails before any insert. */
+export async function assertMediaOwned(scope: Scope, assetIds: string[]): Promise<void> {
+  for (const id of assetIds) {
+    await getAsset(scope, id);
+  }
+}
+
 /**
  * Durability only for media actually posted. Done in the transaction that
  * creates the post.
@@ -94,6 +183,38 @@ export async function promoteAsset(scope: Scope, assetId: string): Promise<void>
     SET status = 'durable', promoted_at = now(), expires_at = NULL
     WHERE id = ${assetId} AND tenant_id = ${scope.tenantId} AND status = 'temp'
   `);
+}
+
+export async function promoteAssets(scope: Scope, assetIds: string[]): Promise<void> {
+  for (const id of assetIds) {
+    await promoteAsset(scope, id);
+  }
+}
+
+/** The worker's read: the image bytes for a post, in order. */
+export async function listPostMedia(postId: string): Promise<PostMediaAsset[]> {
+  const result = await db.execute(sql`
+    SELECT pm.asset_id, ma.kind, ma.content_type, ma.public_url, mb.data
+    FROM post_media pm
+    JOIN media_assets ma ON ma.id = pm.asset_id
+    LEFT JOIN media_blobs mb ON mb.asset_id = pm.asset_id
+    WHERE pm.post_id = ${postId}
+    ORDER BY pm.position
+  `);
+
+  return rows<{
+    asset_id: string;
+    kind: MediaAsset['kind'];
+    content_type: string;
+    public_url: string | null;
+    data: Buffer | null;
+  }>(result).map((r) => ({
+    assetId: r.asset_id,
+    kind: r.kind,
+    contentType: r.content_type,
+    publicUrl: r.public_url,
+    bytes: r.data ? Buffer.from(r.data) : Buffer.alloc(0),
+  }));
 }
 
 /** The prune job's only read. */

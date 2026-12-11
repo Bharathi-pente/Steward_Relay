@@ -10,6 +10,7 @@ import {
   lookup,
   QUEUE_NAMES,
   store,
+  storeUpload,
 } from '@relay/core';
 import { requireSession } from '@/lib/session';
 
@@ -29,6 +30,45 @@ interface SubmitInput {
   scheduledFor?: string;
   timezone?: string;
   visibility?: string | null;
+  mediaAssetIds?: string[];
+}
+
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
+
+function failure(error: unknown): PublishResult {
+  return {
+    ok: false,
+    message: error instanceof Error ? error.message : 'Publish failed.',
+  };
+}
+
+/**
+ * Store an attached image (if any) and return its asset ids. Server actions
+ * receive a File inside FormData, so no upload route is needed for the UI.
+ */
+async function storeFormImage(formData: FormData): Promise<string[]> {
+  const file = formData.get('image');
+  if (!(file instanceof File) || file.size === 0) return [];
+
+  const contentType = (file.type || '').toLowerCase();
+  if (!IMAGE_TYPES.has(contentType)) {
+    throw new Error('Attach a JPEG, PNG or GIF image.');
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    throw new Error('Images must be 8 MB or smaller.');
+  }
+
+  const session = await requireSession();
+  const asset = await storeUpload({
+    tenantId: session.scope.tenantId,
+    profileId: session.profileId ?? null,
+    filename: file.name,
+    contentType,
+    bytes: Buffer.from(await file.arrayBuffer()),
+  });
+
+  return [asset.id];
 }
 
 /**
@@ -43,7 +83,24 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
 
   try {
     const accounts = await assertAccountsOwned(session.scope, session.profileId, input.accountIds);
-    const contentHash = hashContent([input.content]);
+
+    if (accounts.some((account) => account.platform === 'linkedin') && input.content.length > 3000) {
+      return {
+        ok: false,
+        message: 'LinkedIn allows 3000 characters. Shorten the post or deselect LinkedIn.',
+      };
+    }
+    if (
+      !input.content &&
+      (input.mediaAssetIds?.length ?? 0) > 0 &&
+      accounts.some((account) => account.platform !== 'linkedin')
+    ) {
+      return { ok: false, message: 'Add text for channels that do not support image-only posts.' };
+    }
+
+    // Media ids are part of the fingerprint: two image-only posts are not the
+    // same post just because both have empty text.
+    const contentHash = hashContent([input.content, ...(input.mediaAssetIds ?? [])]);
 
     // Layer 1: the same key replays rather than creating a second post.
     const scopeKey = `posts-ui:${session.scope.tenantId}`;
@@ -78,6 +135,7 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
       scheduledFor: input.scheduledFor,
       timezone: input.timezone,
       visibility: input.visibility ?? null,
+      mediaAssetIds: input.mediaAssetIds ?? [],
       platforms: accounts.map((a) => ({ accountId: a.id, platform: a.platform })),
     });
 
@@ -89,10 +147,7 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
     revalidatePath('/publish');
     return { ok: true, status: post.status };
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : 'Publish failed.',
-    };
+    return failure(error);
   }
 }
 
@@ -102,43 +157,27 @@ export async function publishPost(formData: FormData): Promise<PublishResult> {
   const mode = String(formData.get('mode') ?? 'now') as PostMode;
   const scheduledFor = String(formData.get('scheduledFor') ?? '') || undefined;
   const timezone = String(formData.get('timezone') ?? '') || undefined;
+  const visibility = String(formData.get('visibility') ?? 'CONNECTIONS') === 'PUBLIC'
+    ? 'PUBLIC'
+    : 'CONNECTIONS';
 
-  if (!content && accountIds.length === 0) {
-    return { ok: false, message: 'Add text and select at least one account.' };
-  }
   if (accountIds.length === 0) {
     return { ok: false, message: 'Select at least one connected account.' };
+  }
+
+  let mediaAssetIds: string[] = [];
+  try {
+    mediaAssetIds = await storeFormImage(formData);
+  } catch (error) {
+    return failure(error);
+  }
+
+  if (!content && mediaAssetIds.length === 0) {
+    return { ok: false, message: 'Add text or an image.' };
   }
   if (mode === 'time' && (!scheduledFor || !timezone)) {
     return { ok: false, message: 'An exact-time post needs both a date and a timezone.' };
   }
 
-  return submitPost({ content, accountIds, mode, scheduledFor, timezone });
-}
-
-/**
- * Publish a LinkedIn post from its dedicated section.
- *
- * The account ids arrive as hidden fields from the server-rendered section, so
- * the browser can never direct a post at an account it does not own — ownership
- * is re-checked in submitPost.
- */
-export async function publishLinkedIn(formData: FormData): Promise<PublishResult> {
-  const content = String(formData.get('content') ?? '').trim();
-  const accountIds = formData.getAll('accountIds').map(String).filter(Boolean);
-  const visibility = String(formData.get('visibility') ?? 'CONNECTIONS') === 'PUBLIC'
-    ? 'PUBLIC'
-    : 'CONNECTIONS';
-
-  if (!content) {
-    return { ok: false, message: 'LinkedIn needs text to publish.' };
-  }
-  if (content.length > 3000) {
-    return { ok: false, message: 'LinkedIn allows 3000 characters.' };
-  }
-  if (accountIds.length === 0) {
-    return { ok: false, message: 'No connected LinkedIn account. Connect one in Channels first.' };
-  }
-
-  return submitPost({ content, accountIds, mode: 'now', visibility });
+  return submitPost({ content, accountIds, mode, scheduledFor, timezone, visibility, mediaAssetIds });
 }

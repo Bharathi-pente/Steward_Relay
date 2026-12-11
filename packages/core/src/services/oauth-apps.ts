@@ -17,10 +17,12 @@ export interface OAuthAppView {
   redirectUri: string;
   scopes: string | null;
   hasSecret: boolean;
+  hasBotToken: boolean;
 }
 
 export interface OAuthAppSecret extends OAuthAppView {
   clientSecret: string;
+  botToken?: string;
 }
 
 function toView(row: Record<string, unknown>): OAuthAppView {
@@ -30,7 +32,17 @@ function toView(row: Record<string, unknown>): OAuthAppView {
     redirectUri: String(row.redirect_uri),
     scopes: (row.scopes as string | null) ?? null,
     hasSecret: Boolean(row.client_secret_envelope),
+    hasBotToken: Boolean(row.bot_token_envelope),
   };
+}
+
+function envelope(value: { ciphertext: Buffer; nonce: Buffer; tag: Buffer; keyRef: string }) {
+  return JSON.stringify({
+    ciphertext: value.ciphertext.toString('base64'),
+    iv: value.nonce.toString('base64'),
+    tag: value.tag.toString('base64'),
+    keyId: value.keyRef,
+  });
 }
 
 /** Save or replace the application for a tenant. The secret is sealed here. */
@@ -79,10 +91,43 @@ export async function saveOAuthApp(
         redirect_uri = EXCLUDED.redirect_uri,
         scopes = EXCLUDED.scopes,
         updated_at = now()
-      RETURNING platform, client_id, redirect_uri, scopes, client_secret_envelope
+      RETURNING platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
     `)
   )[0]!;
 
+  return toView(saved);
+}
+
+/**
+ * Save/replace the operator bot token without touching the client credentials
+ * (so changing the token does not require re-entering the client secret).
+ */
+export async function saveOAuthAppBotToken(
+  tenantId: string,
+  platform: string,
+  botToken: string
+): Promise<OAuthAppView> {
+  const token = botToken.trim();
+  if (!token) {
+    throw Object.assign(new Error('A bot token is required.'), { status: 400, code: 'validation' });
+  }
+
+  const sealed = seal(token, oauthAppContext(tenantId, platform));
+  const saved = rows<Record<string, unknown>>(
+    await db.execute(sql`
+      UPDATE oauth_apps
+      SET bot_token_envelope = ${envelope(sealed)}::jsonb, updated_at = now()
+      WHERE tenant_id = ${tenantId} AND platform = ${platform}
+      RETURNING platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
+    `)
+  )[0];
+
+  if (!saved) {
+    throw Object.assign(new Error('Save the Discord application first.'), {
+      status: 400,
+      code: 'validation',
+    });
+  }
   return toView(saved);
 }
 
@@ -93,7 +138,7 @@ export async function getOAuthApp(
 ): Promise<OAuthAppView | null> {
   const found = rows<Record<string, unknown>>(
     await db.execute(sql`
-      SELECT platform, client_id, redirect_uri, scopes, client_secret_envelope
+      SELECT platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
       FROM oauth_apps WHERE tenant_id = ${tenantId} AND platform = ${platform} LIMIT 1
     `)
   )[0];
@@ -108,14 +153,14 @@ export async function getOAuthAppSecret(
 ): Promise<OAuthAppSecret | null> {
   const found = rows<Record<string, unknown>>(
     await db.execute(sql`
-      SELECT platform, client_id, redirect_uri, scopes, client_secret_envelope
+      SELECT platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
       FROM oauth_apps WHERE tenant_id = ${tenantId} AND platform = ${platform} LIMIT 1
     `)
   )[0];
 
   if (!found) return null;
 
-  const envelope = found.client_secret_envelope as {
+  const secretEnvelope = found.client_secret_envelope as {
     ciphertext: string;
     iv: string;
     tag: string;
@@ -126,10 +171,10 @@ export async function getOAuthAppSecret(
   try {
     clientSecret = open(
       {
-        ciphertext: Buffer.from(envelope.ciphertext, 'base64'),
-        nonce: Buffer.from(envelope.iv, 'base64'),
-        tag: Buffer.from(envelope.tag, 'base64'),
-        keyRef: envelope.keyId,
+        ciphertext: Buffer.from(secretEnvelope.ciphertext, 'base64'),
+        nonce: Buffer.from(secretEnvelope.iv, 'base64'),
+        tag: Buffer.from(secretEnvelope.tag, 'base64'),
+        keyRef: secretEnvelope.keyId,
       },
       oauthAppContext(tenantId, platform)
     );
@@ -140,7 +185,32 @@ export async function getOAuthAppSecret(
     });
   }
 
-  return { ...toView(found), clientSecret };
+  // Operator bot token (Discord). Absent is fine for OAuth-only channels.
+  let botToken: string | undefined;
+  const botEnvelope = found.bot_token_envelope as {
+    ciphertext: string;
+    iv: string;
+    tag: string;
+    keyId: string;
+  } | null;
+
+  if (botEnvelope) {
+    try {
+      botToken = open(
+        {
+          ciphertext: Buffer.from(botEnvelope.ciphertext, 'base64'),
+          nonce: Buffer.from(botEnvelope.iv, 'base64'),
+          tag: Buffer.from(botEnvelope.tag, 'base64'),
+          keyRef: botEnvelope.keyId,
+        },
+        oauthAppContext(tenantId, platform)
+      );
+    } catch {
+      botToken = undefined;
+    }
+  }
+
+  return { ...toView(found), clientSecret, botToken };
 }
 
 /** The shape adapters take on `ConnectCtx.app`; core cannot import adapter types. */
@@ -149,6 +219,8 @@ export interface OAuthConnectApp {
   clientSecret: string;
   redirectUri: string;
   scopes?: string;
+  /** Operator bot token for Discord; unused by OAuth-only channels. */
+  botToken?: string;
 }
 
 /**
@@ -162,6 +234,7 @@ export function toConnectApp(app: OAuthAppSecret | null): OAuthConnectApp | unde
     clientSecret: app.clientSecret,
     redirectUri: app.redirectUri,
     scopes: app.scopes ?? undefined,
+    botToken: app.botToken,
   };
 }
 

@@ -110,18 +110,50 @@ async function findAccount(
   tenantId: string,
   platform: string,
   accountRef: string
-): Promise<{ id: string; platform: string; platformAccountRef: string } | null> {
+): Promise<{
+  id: string;
+  platform: string;
+  platformAccountRef: string;
+  displayName: string | null;
+} | null> {
   const result = await db.execute(sql`
-    SELECT id, platform, platform_account_ref
+    SELECT id, platform, platform_account_ref, display_name
     FROM accounts
     WHERE profile_id = ${profileId} AND platform = ${platform}
       AND platform_account_ref = ${accountRef}
     LIMIT 1
   `);
-  const found = rows<{ id: string; platform: string; platform_account_ref: string }>(result)[0];
+  const found = rows<{
+    id: string;
+    platform: string;
+    platform_account_ref: string;
+    display_name: string | null;
+  }>(result)[0];
   return found
-    ? { id: found.id, platform: found.platform, platformAccountRef: found.platform_account_ref }
+    ? {
+        id: found.id,
+        platform: found.platform,
+        platformAccountRef: found.platform_account_ref,
+        displayName: found.display_name,
+      }
     : null;
+}
+
+/**
+ * A Slack conversation is a channel, so it is named after the channel account
+ * ("#social"), not the sender. The message still keeps the sender for its
+ * `sender_name`.
+ */
+function conversationParticipant(
+  platform: string,
+  account: { displayName: string | null } | null,
+  event: NormalizedEvent
+): Record<string, unknown> {
+  const participant = (event.conversation?.participant ?? {}) as Record<string, unknown>;
+  if ((platform === 'slack' || platform === 'discord') && account?.displayName) {
+    return { ...participant, name: account.displayName, handle: event.conversation?.ref };
+  }
+  return participant;
 }
 
 async function applyOne(profileId: string, tenantId: string, event: NormalizedEvent): Promise<void> {
@@ -176,7 +208,7 @@ async function applyOne(profileId: string, tenantId: string, event: NormalizedEv
         tenantId,
         platform: event.platform,
         platformThreadRef: event.conversation.ref,
-        participant: (event.conversation.participant ?? {}) as Record<string, unknown>,
+        participant: conversationParticipant(event.platform, account, event),
         lastMessageAt: event.occurredAt,
       });
       return;
@@ -193,7 +225,7 @@ async function applyOne(profileId: string, tenantId: string, event: NormalizedEv
         tenantId,
         platform: event.platform,
         platformThreadRef: event.conversation.ref,
-        participant: (event.conversation.participant ?? {}) as Record<string, unknown>,
+        participant: conversationParticipant(event.platform, account, event),
         lastMessageAt: event.occurredAt,
         lastMessagePreview: event.message.text ?? null,
       });

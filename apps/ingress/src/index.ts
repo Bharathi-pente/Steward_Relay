@@ -185,29 +185,55 @@ app.post('/api/webhooks/telegram', rawBody, (req, res) => {
 });
 
 app.post('/api/webhooks/slack', rawBody, (req, res) => {
-  void handle(req, res, 'slack', (rawBytes, headers) => {
-    const secret = config.SLACK_SIGNING_SECRET;
-    if (!secret) return false;
-
-    // Slack answers its URL verification handshake only after verifying.
-    const body = rawBytes.toString('utf8');
-    if (body.includes('"url_verification"')) {
-      const ok = verifySlackSignature(
-        secret,
-        rawBytes,
-        headers['x-slack-request-timestamp'] as string,
-        headers['x-slack-signature'] as string
-      );
-      return ok ? true : false;
-    }
-
-    return verifySlackSignature(
-      secret,
-      rawBytes,
-      headers['x-slack-request-timestamp'] as string,
-      headers['x-slack-signature'] as string
+  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const secret = config.SLACK_SIGNING_SECRET;
+  const verified =
+    Boolean(secret) &&
+    verifySlackSignature(
+      secret as string,
+      raw,
+      req.headers['x-slack-request-timestamp'] as string,
+      req.headers['x-slack-signature'] as string
     );
-  });
+
+  let parsed: {
+    type?: string;
+    challenge?: string;
+    team_id?: string;
+    event?: { type?: string; channel?: string };
+  } = {};
+  try {
+    parsed = JSON.parse(raw.toString('utf8')) as typeof parsed;
+  } catch {
+    /* not JSON */
+  }
+
+  // One line per attempt: proves whether Slack called, and whether the
+  // signature matched. No bodies or secrets are written.
+  try {
+    appendFileSync(
+      join(process.cwd(), 'slack-webhook.log'),
+      `${new Date().toISOString()} type=${parsed.type ?? '-'} event=${
+        parsed.event?.type ?? '-'
+      } team=${parsed.team_id ?? '-'} channel=${parsed.event?.channel ?? '-'} verified=${verified}\n`
+    );
+  } catch {
+    /* logging must never fail a webhook */
+  }
+
+  // Slack's URL verification echoes the raw challenge after verifying.
+  if (parsed.type === 'url_verification') {
+    if (!verified) {
+      console.warn('[slack] url_verification signature rejected');
+      res.status(400).json({ error: 'invalid signature' });
+      return;
+    }
+    res.status(200).send(String(parsed.challenge ?? ''));
+    return;
+  }
+
+  if (!verified) console.warn('[slack] event signature rejected — check SLACK_SIGNING_SECRET');
+  void handle(req, res, 'slack', () => verified);
 });
 
 app.get('/api/webhooks/whatsapp', (req, res) => {

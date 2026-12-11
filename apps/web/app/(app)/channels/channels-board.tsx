@@ -4,6 +4,8 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { TelegramPanel, type ConnectionView } from './telegram-panel';
 import { ImessagePanel, type ImessageConnectionView } from './imessage-panel';
 import { LinkedInPanel, type LinkedInAccountView } from './linkedin-panel';
+import { SlackPanel, type SlackAccountView, type SlackAppView } from './slack-panel';
+import { DiscordPanel, type DiscordAccountView, type DiscordAppView } from './discord-panel';
 
 /**
  * Channels board.
@@ -13,7 +15,7 @@ import { LinkedInPanel, type LinkedInAccountView } from './linkedin-panel';
  * detail markup is never duplicated: the tile is only a summary of it.
  */
 
-type ChannelKey = 'telegram' | 'imessage' | 'linkedin';
+type ChannelKey = 'telegram' | 'imessage' | 'linkedin' | 'slack' | 'discord';
 
 interface Tone {
   label: string;
@@ -84,6 +86,16 @@ const MARKS: Record<ChannelKey, CSSProperties> = {
   telegram: { background: 'linear-gradient(135deg, #2aabee, #229ed9)' },
   imessage: { background: 'linear-gradient(135deg, #34d399, #10b981)' },
   linkedin: { background: 'linear-gradient(135deg, #0a66c2, #0077b5)' },
+  slack: { background: 'linear-gradient(135deg, #611f69, #4a154b)' },
+  discord: { background: 'linear-gradient(135deg, #5865f2, #4752c4)' },
+};
+
+const MARK_LABEL: Record<ChannelKey, string> = {
+  telegram: 'TG',
+  imessage: 'iM',
+  linkedin: 'in',
+  slack: 'SL',
+  discord: 'DC',
 };
 
 export function ChannelsBoard({
@@ -92,12 +104,26 @@ export function ChannelsBoard({
   linkedin,
   linkedinApp,
   suggestedRedirect,
+  slack,
+  slackApp,
+  slackRedirect,
+  slackEventsUrl,
+  discord,
+  discordApp,
+  discordRedirect,
 }: {
   telegram: ConnectionView[];
   imessage: ImessageConnectionView[];
   linkedin: LinkedInAccountView[];
   linkedinApp: { configured: boolean; clientId?: string; redirectUri?: string };
   suggestedRedirect: string;
+  slack: SlackAccountView[];
+  slackApp: SlackAppView;
+  slackRedirect: string;
+  slackEventsUrl: string;
+  discord: DiscordAccountView[];
+  discordApp: DiscordAppView;
+  discordRedirect: string;
 }) {
   const [open, setOpen] = useState<ChannelKey | null>(null);
 
@@ -150,10 +176,32 @@ export function ChannelsBoard({
           ? { label: 'ready to connect', tone: 'info' }
           : { label: 'app not configured', tone: 'warn' };
 
+  const slActive = slack.filter((account) => account.status === 'active').length;
+  const slStatus: Tone =
+    slActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : slack.length > 0
+        ? { label: 'select a channel', tone: 'warn' }
+        : slackApp.configured
+          ? { label: 'ready to connect', tone: 'info' }
+          : { label: 'app not configured', tone: 'warn' };
+
+  const dcActive = discord.filter((account) => account.status === 'active').length;
+  const dcStatus: Tone =
+    dcActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : discord.length > 0
+        ? { label: 'select a channel', tone: 'warn' }
+        : discordApp.configured
+          ? { label: 'ready to install', tone: 'info' }
+          : { label: 'app not configured', tone: 'warn' };
+
   const panels: Record<ChannelKey, { name: string; subtitle: string; status: Tone }> = {
     telegram: { name: 'Telegram', subtitle: 'Bots & group chats', status: tgStatus },
     imessage: { name: 'iMessage', subtitle: 'LoopMessage sandbox', status: imStatus },
     linkedin: { name: 'LinkedIn', subtitle: 'Publishing only', status: liStatus },
+    slack: { name: 'Slack', subtitle: 'Channel publishing', status: slStatus },
+    discord: { name: 'Discord', subtitle: 'Channel publishing', status: dcStatus },
   };
 
   return (
@@ -221,6 +269,48 @@ export function ChannelsBoard({
           ]}
           onOpen={() => setOpen('linkedin')}
         />
+
+        <Tile
+          mark="SL"
+          markStyle={MARKS.slack}
+          name="Slack"
+          subtitle="Channel publishing"
+          status={slStatus}
+          description={
+            slActive > 0
+              ? `Publishing to ${plural(slActive, 'Slack channel')}.`
+              : slack.length > 0
+                ? 'Select a channel to activate the workspace.'
+                : 'Connect a Slack workspace to publish to a channel.'
+          }
+          stats={[
+            ['Accounts', String(slack.length)],
+            ['Active', String(slActive)],
+            ['App', slackApp.configured ? 'configured' : 'not configured'],
+          ]}
+          onOpen={() => setOpen('slack')}
+        />
+
+        <Tile
+          mark="DC"
+          markStyle={MARKS.discord}
+          name="Discord"
+          subtitle="Channel publishing"
+          status={dcStatus}
+          description={
+            dcActive > 0
+              ? `Publishing to ${plural(dcActive, 'Discord channel')}.`
+              : discord.length > 0
+                ? 'Select a channel to activate the server.'
+                : 'Install the Relay bot to publish to a channel.'
+          }
+          stats={[
+            ['Accounts', String(discord.length)],
+            ['Active', String(dcActive)],
+            ['App', discordApp.configured ? 'configured' : 'not configured'],
+          ]}
+          onOpen={() => setOpen('discord')}
+        />
       </div>
 
       {open ? (
@@ -238,7 +328,7 @@ export function ChannelsBoard({
           >
             <div className="channel-modal-head">
               <span className="channel-tile-mark" style={MARKS[open]} aria-hidden="true">
-                {open === 'telegram' ? 'TG' : open === 'imessage' ? 'iM' : 'in'}
+                {MARK_LABEL[open]}
               </span>
               <div>
                 <div className="channel-modal-title">{panels[open].name}</div>
@@ -264,6 +354,21 @@ export function ChannelsBoard({
                   accounts={linkedin}
                   app={linkedinApp}
                   suggestedRedirect={suggestedRedirect}
+                />
+              ) : null}
+              {open === 'slack' ? (
+                <SlackPanel
+                  accounts={slack}
+                  app={slackApp}
+                  suggestedRedirect={slackRedirect}
+                  eventsUrl={slackEventsUrl}
+                />
+              ) : null}
+              {open === 'discord' ? (
+                <DiscordPanel
+                  accounts={discord}
+                  app={discordApp}
+                  suggestedRedirect={discordRedirect}
                 />
               ) : null}
             </div>

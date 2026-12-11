@@ -137,8 +137,10 @@ describe('capabilities', () => {
   it('is a publishing channel with no inbox', () => {
     expect(linkedinAdapter.capabilities.publish).toBe(true);
     expect(linkedinAdapter.capabilities.inbox).toBe(false);
-    // No media until the upload flow is proven.
-    expect(linkedinAdapter.capabilities.media.maxItems).toBe(0);
+    // One image per post; the upload flow is implemented.
+    expect(linkedinAdapter.capabilities.media.maxItems).toBe(1);
+    expect(linkedinAdapter.capabilities.media.images).toBe(true);
+    expect(linkedinAdapter.capabilities.postTypes).toContain('image');
   });
 });
 
