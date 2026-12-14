@@ -87,7 +87,13 @@ export async function sendReply(
           platform: conversation.platform as never,
           platformAccountRef: credential.accountRef ?? conversation.accountId,
         },
-        { token: credential.token, accountRef: credential.accountRef },
+        {
+          token: credential.token,
+          refreshToken: credential.refreshToken,
+          accountRef: credential.accountRef,
+          expiresAt: credential.expiresAt,
+          extra: credential.extra,
+        },
         { ref: handle },
         { text },
         key

@@ -11,7 +11,14 @@
  *      HTTP status code.
  */
 
-export type PlatformKey = 'telegram' | 'slack' | 'whatsapp' | 'imessage' | 'linkedin' | 'discord';
+export type PlatformKey =
+  | 'telegram'
+  | 'slack'
+  | 'whatsapp'
+  | 'imessage'
+  | 'linkedin'
+  | 'discord'
+  | 'bluesky';
 
 export interface AdapterCapabilities {
   publish: boolean;
@@ -296,6 +303,15 @@ export interface PlatformAdapter {
       conv: RawConversation,
       cursor?: string
     ): Promise<Page<RawMessage>>;
+    /**
+     * Incremental provider log, when the platform exposes one. The cursor is
+     * opaque and only advanced after the items are durably ingested.
+     */
+    sync?(
+      acct: Account,
+      cred: Credential,
+      cursor?: string
+    ): Promise<{ items: RawMessage[]; nextCursor?: string }>;
     send(
       acct: Account,
       cred: Credential,

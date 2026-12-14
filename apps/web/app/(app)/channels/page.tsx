@@ -12,6 +12,7 @@ import { requireSession } from '@/lib/session';
 import type { ConnectionView } from './telegram-panel';
 import type { ImessageConnectionView } from './imessage-panel';
 import type { LinkedInAccountView } from './linkedin-panel';
+import type { BlueskyAccountView } from './bluesky-panel';
 import { ChannelsBoard } from './channels-board';
 
 export const dynamic = 'force-dynamic';
@@ -165,6 +166,19 @@ export default async function ChannelsPage({
       platformAccountRef: account.platformAccountRef,
     }));
 
+  const blueskyAccounts: BlueskyAccountView[] = accounts
+    .filter((account) => account.platform === 'bluesky')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      username: account.username,
+      status: account.status,
+      did: account.platformAccountRef,
+      messaging: Boolean(
+        (account.capabilities as { inbox?: boolean } | undefined)?.inbox
+      ),
+    }));
+
   const [slackApp, discordApp] = await Promise.all([
     getOAuthApp(session.scope.tenantId, 'slack'),
     getOAuthApp(session.scope.tenantId, 'discord'),
@@ -211,7 +225,8 @@ export default async function ChannelsPage({
           imessageLive.length === 0 &&
           linkedinAccounts.length === 0 &&
           slackAccounts.length === 0 &&
-          discordAccounts.length === 0
+          discordAccounts.length === 0 &&
+          blueskyAccounts.length === 0
             ? 'Nothing connected yet'
             : [
                 live.length > 0
@@ -225,6 +240,7 @@ export default async function ChannelsPage({
                   : null,
                 slackAccounts.length > 0 ? `Slack ${slackAccounts.length}` : null,
                 discordAccounts.length > 0 ? `Discord ${discordAccounts.length}` : null,
+                blueskyAccounts.length > 0 ? `Bluesky ${blueskyAccounts.length}` : null,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -300,6 +316,7 @@ export default async function ChannelsPage({
           hasBotToken: discordApp?.hasBotToken ?? Boolean(process.env.DISCORD_BOT_TOKEN),
         }}
         discordRedirect={discordRedirect}
+        bluesky={blueskyAccounts}
       />
     </div>
   );

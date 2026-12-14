@@ -337,7 +337,11 @@ export async function claimDueLegs(limit = 20): Promise<DueLeg[]> {
       FROM post_targets pt
       JOIN posts p ON p.id = pt.post_id
       WHERE pt.status = 'pending'
-        AND p.status IN ('pending', 'scheduled')
+        AND pt.attempts < 5
+        -- A pending leg can live on a post that is already publishing (all
+        -- legs pending) or partial (some published). Those are retryable;
+        -- otherwise a transient failure strands the leg forever.
+        AND p.status IN ('pending', 'scheduled', 'publishing', 'partial')
         AND (p.scheduled_for IS NULL OR p.scheduled_for <= now())
         AND (pt.next_attempt_at IS NULL OR pt.next_attempt_at <= now())
       ORDER BY p.scheduled_for NULLS FIRST

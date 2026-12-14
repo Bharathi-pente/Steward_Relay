@@ -6,6 +6,7 @@ import { whatsappAdapter } from './whatsapp/index';
 import { imessageAdapter } from './imessage/index';
 import { linkedinAdapter } from './linkedin/index';
 import { discordAdapter } from './discord/index';
+import { blueskyAdapter } from './bluesky/index';
 
 /**
  * Registration is explicit. A channel that is not listed here cannot be
@@ -18,6 +19,7 @@ const ADAPTERS: PlatformAdapter[] = [
   imessageAdapter,
   linkedinAdapter,
   discordAdapter,
+  blueskyAdapter,
 ];
 
 for (const adapter of ADAPTERS) register(adapter);
@@ -29,5 +31,6 @@ export {
   imessageAdapter,
   linkedinAdapter,
   discordAdapter,
+  blueskyAdapter,
 };
 export { ADAPTERS as adapters };

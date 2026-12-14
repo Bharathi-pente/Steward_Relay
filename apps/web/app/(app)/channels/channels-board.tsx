@@ -6,6 +6,7 @@ import { ImessagePanel, type ImessageConnectionView } from './imessage-panel';
 import { LinkedInPanel, type LinkedInAccountView } from './linkedin-panel';
 import { SlackPanel, type SlackAccountView, type SlackAppView } from './slack-panel';
 import { DiscordPanel, type DiscordAccountView, type DiscordAppView } from './discord-panel';
+import { BlueskyPanel, type BlueskyAccountView } from './bluesky-panel';
 
 /**
  * Channels board.
@@ -15,7 +16,7 @@ import { DiscordPanel, type DiscordAccountView, type DiscordAppView } from './di
  * detail markup is never duplicated: the tile is only a summary of it.
  */
 
-type ChannelKey = 'telegram' | 'imessage' | 'linkedin' | 'slack' | 'discord';
+type ChannelKey = 'telegram' | 'imessage' | 'linkedin' | 'slack' | 'discord' | 'bluesky';
 
 interface Tone {
   label: string;
@@ -88,6 +89,7 @@ const MARKS: Record<ChannelKey, CSSProperties> = {
   linkedin: { background: 'linear-gradient(135deg, #0a66c2, #0077b5)' },
   slack: { background: 'linear-gradient(135deg, #611f69, #4a154b)' },
   discord: { background: 'linear-gradient(135deg, #5865f2, #4752c4)' },
+  bluesky: { background: 'linear-gradient(135deg, #2f9bff, #0085ff)' },
 };
 
 const MARK_LABEL: Record<ChannelKey, string> = {
@@ -96,6 +98,7 @@ const MARK_LABEL: Record<ChannelKey, string> = {
   linkedin: 'in',
   slack: 'SL',
   discord: 'DC',
+  bluesky: 'BS',
 };
 
 export function ChannelsBoard({
@@ -111,6 +114,7 @@ export function ChannelsBoard({
   discord,
   discordApp,
   discordRedirect,
+  bluesky,
 }: {
   telegram: ConnectionView[];
   imessage: ImessageConnectionView[];
@@ -124,6 +128,7 @@ export function ChannelsBoard({
   discord: DiscordAccountView[];
   discordApp: DiscordAppView;
   discordRedirect: string;
+  bluesky: BlueskyAccountView[];
 }) {
   const [open, setOpen] = useState<ChannelKey | null>(null);
 
@@ -196,12 +201,21 @@ export function ChannelsBoard({
           ? { label: 'ready to install', tone: 'info' }
           : { label: 'app not configured', tone: 'warn' };
 
+  const bsActive = bluesky.filter((account) => account.status === 'active').length;
+  const bsStatus: Tone =
+    bsActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : bluesky.length > 0
+        ? { label: 'needs reconnect', tone: 'warn' }
+        : { label: 'ready to connect', tone: 'info' };
+
   const panels: Record<ChannelKey, { name: string; subtitle: string; status: Tone }> = {
     telegram: { name: 'Telegram', subtitle: 'Bots & group chats', status: tgStatus },
     imessage: { name: 'iMessage', subtitle: 'LoopMessage sandbox', status: imStatus },
     linkedin: { name: 'LinkedIn', subtitle: 'Publishing only', status: liStatus },
     slack: { name: 'Slack', subtitle: 'Channel publishing', status: slStatus },
     discord: { name: 'Discord', subtitle: 'Channel publishing', status: dcStatus },
+    bluesky: { name: 'Bluesky', subtitle: 'Publishing & DMs', status: bsStatus },
   };
 
   return (
@@ -311,6 +325,27 @@ export function ChannelsBoard({
           ]}
           onOpen={() => setOpen('discord')}
         />
+
+        <Tile
+          mark="BS"
+          markStyle={MARKS.bluesky}
+          name="Bluesky"
+          subtitle="Publishing & DMs"
+          status={bsStatus}
+          description={
+            bsActive > 0
+              ? 'Publishing posts and syncing Bluesky chats.'
+              : bluesky.length > 0
+                ? 'Reconnect with a fresh app password to restore it.'
+                : 'Connect with an app password to publish and read DMs.'
+          }
+          stats={[
+            ['Accounts', String(bluesky.length)],
+            ['Active', String(bsActive)],
+            ['Mode', 'App password'],
+          ]}
+          onOpen={() => setOpen('bluesky')}
+        />
       </div>
 
       {open ? (
@@ -371,6 +406,7 @@ export function ChannelsBoard({
                   suggestedRedirect={discordRedirect}
                 />
               ) : null}
+              {open === 'bluesky' ? <BlueskyPanel accounts={bluesky} /> : null}
             </div>
           </div>
         </div>

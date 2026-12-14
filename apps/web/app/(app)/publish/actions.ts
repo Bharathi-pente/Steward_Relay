@@ -90,10 +90,16 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
         message: 'LinkedIn allows 3000 characters. Shorten the post or deselect LinkedIn.',
       };
     }
+    if (accounts.some((account) => account.platform === 'bluesky') && [...input.content].length > 300) {
+      return {
+        ok: false,
+        message: 'Bluesky allows 300 characters. Shorten the post or deselect Bluesky.',
+      };
+    }
     if (
       !input.content &&
       (input.mediaAssetIds?.length ?? 0) > 0 &&
-      accounts.some((account) => account.platform !== 'linkedin')
+      accounts.some((account) => account.platform !== 'linkedin' && account.platform !== 'bluesky')
     ) {
       return { ok: false, message: 'Add text for channels that do not support image-only posts.' };
     }

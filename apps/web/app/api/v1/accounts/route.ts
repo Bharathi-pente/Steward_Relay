@@ -53,7 +53,13 @@ export const POST = handler(
             platformAccountRef: account.platformAccountRef,
             displayName: account.displayName ?? undefined,
           },
-          { token: credential.token, accountRef: credential.accountRef }
+          {
+            token: credential.token,
+            refreshToken: credential.refreshToken,
+            accountRef: credential.accountRef,
+            expiresAt: credential.expiresAt,
+            extra: credential.extra,
+          }
         );
 
         await setAccountHealth(account.id, health);

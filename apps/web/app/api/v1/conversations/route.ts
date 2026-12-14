@@ -1,8 +1,7 @@
 import { NextRequest } from 'next/server';
 import {
-  getConversation,
+  getAccount,
   listConversations,
-  listMessages,
 } from '@relay/core';
 import { handler } from '@/lib/api-handler';
 
@@ -19,7 +18,15 @@ export const GET = handler(async (request: NextRequest, scope) => {
   }
 
   const limit = Number(request.nextUrl.searchParams.get('limit') ?? 50);
-  const conversations = await listConversations(scope, profileId, limit);
+  const accountId = request.nextUrl.searchParams.get('accountId');
+  let conversations = await listConversations(scope, profileId, limit);
+
+  if (accountId) {
+    const account = await getAccount(scope, accountId);
+    conversations = conversations.filter(
+      (conversation) => conversation.accountId === account.id
+    );
+  }
 
   return {
     data: conversations,

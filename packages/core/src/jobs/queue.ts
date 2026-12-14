@@ -68,10 +68,18 @@ export function getQueue(name: QueueName): Queue {
 export async function enqueue(
   name: QueueName,
   id: string,
-  payload: Record<string, unknown> = {}
+  payload: Record<string, unknown> = {},
+  options: { retry?: boolean } = {}
 ): Promise<void> {
   const safe = id.replace(/[^A-Za-z0-9_-]/g, '_');
-  await getQueue(name).add(name, { id, ...payload }, { jobId: `${name}-${safe}` });
+  // A normal enqueue is deduped by the resource id. A sweep retry must NOT reuse
+  // that id: BullMQ keeps the completed/failed job, so `add` would be a no-op
+  // and the retry would never run.
+  const jobId = options.retry
+    ? `${name}-${safe}-retry-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    : `${name}-${safe}`;
+
+  await getQueue(name).add(name, { id, ...payload }, { jobId });
 }
 
 /** A small shim over the BullMQ queue, so callers never import BullMQ. */

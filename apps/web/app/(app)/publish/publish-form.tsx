@@ -19,6 +19,7 @@ const PLATFORM_LABEL: Record<string, string> = {
   slack: 'Slack',
   discord: 'Discord',
   linkedin: 'LinkedIn',
+  bluesky: 'Bluesky',
   whatsapp: 'WhatsApp',
   imessage: 'iMessage',
 };
@@ -28,6 +29,7 @@ const PLATFORM_MARK: Record<string, { label: string; background: string }> = {
   slack: { label: 'SL', background: '#4a154b' },
   discord: { label: 'DC', background: '#5865f2' },
   linkedin: { label: 'in', background: '#0a66c2' },
+  bluesky: { label: 'BS', background: '#0085ff' },
   whatsapp: { label: 'WA', background: '#25d366' },
   imessage: { label: 'iM', background: '#10b981' },
 };
@@ -105,6 +107,7 @@ export function PublishForm({
   const [imageError, setImageError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const maxImageBytes = kind === 'linkedin' ? MAX_IMAGE_BYTES : 2 * 1024 * 1024;
 
   // Default to every selectable account in the active type: "send to all" is
   // one click, and switching type starts with that type's targets selected.
@@ -113,18 +116,26 @@ export function PublishForm({
   );
 
   const count = selected.size;
-  const overLimit = kind === 'linkedin' && content.length > 3000;
+  const blueskySelected = [...selected].some(
+    (id) => accounts.find((account) => account.id === id)?.platform === 'bluesky'
+  );
+  // LinkedIn has its own composer; a normal message needs media only when
+  // Bluesky is among the targets (Slack and Discord are text-only).
+  const mediaEnabled = kind === 'linkedin' || (kind === 'message' && blueskySelected);
+  const overLimit =
+    (kind === 'linkedin' && content.length > 3000) ||
+    (kind === 'message' && blueskySelected && content.length > 300);
   const canSubmit =
     count > 0 && (content.trim().length > 0 || Boolean(preview)) && !overLimit && !pending;
 
   // The LinkedIn image cannot ride along to a normal message, so leaving the
   // LinkedIn composer clears it.
   useEffect(() => {
-    if (kind === 'linkedin' || !preview) return;
+    if (mediaEnabled || !preview) return;
     URL.revokeObjectURL(preview);
     setPreview(null);
     if (fileRef.current) fileRef.current.value = '';
-  }, [kind, preview]);
+  }, [mediaEnabled, preview]);
 
   function switchKind(next: Kind): void {
     if (next === kind) return;
@@ -175,8 +186,10 @@ export function PublishForm({
       removeFile();
       return;
     }
-    if (file.size > MAX_IMAGE_BYTES) {
-      setImageError('Images must be 8 MB or smaller.');
+    if (file.size > maxImageBytes) {
+      setImageError(
+        `Images must be ${kind === 'linkedin' ? '8' : '2'} MB or smaller.`
+      );
       event.currentTarget.value = '';
       removeFile();
       return;
@@ -298,11 +311,15 @@ export function PublishForm({
                 <input type="hidden" name="visibility" value={visibility} />
                 <span className={`pub-count${overLimit ? ' over' : ''}`}>
                   {content.length}
-                  {kind === 'linkedin' ? ' / 3000' : ''}
+                  {kind === 'linkedin'
+                    ? ' / 3000'
+                    : kind === 'message' && blueskySelected
+                      ? ' / 300'
+                      : ''}
                 </span>
               </div>
 
-              {kind === 'linkedin' ? (
+              {mediaEnabled ? (
                 <div className="pub-media">
                   <button type="button" className="btn sm" onClick={chooseFile}>
                     {preview ? 'Change image' : 'Add image'}
@@ -312,7 +329,11 @@ export function PublishForm({
                       Remove
                     </button>
                   ) : null}
-                  <span className="pub-hint">JPEG, PNG or GIF, up to 8 MB. Published to LinkedIn.</span>
+                  <span className="pub-hint">
+                    {kind === 'linkedin'
+                      ? 'JPEG, PNG or GIF, up to 8 MB. Published to LinkedIn.'
+                      : 'JPEG, PNG or GIF, up to 2 MB. Published to Bluesky; other channels receive the text.'}
+                  </span>
                   <input
                     ref={fileRef}
                     type="file"
@@ -374,6 +395,12 @@ export function PublishForm({
                   </>
                 ) : null}
               </div>
+
+              {overLimit && kind === 'message' && blueskySelected ? (
+                <div className="feedback bad" style={{ marginTop: 12 }}>
+                  Bluesky allows 300 characters. Shorten the post or deselect Bluesky.
+                </div>
+              ) : null}
 
               <p className="pub-actions-note">
                 {count === 0

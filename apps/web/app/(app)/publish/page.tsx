@@ -10,6 +10,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   slack: 'Slack',
   discord: 'Discord',
   linkedin: 'LinkedIn',
+  bluesky: 'Bluesky',
   whatsapp: 'WhatsApp',
   imessage: 'iMessage',
 };

@@ -13,11 +13,14 @@ export {
   enqueue,
   fanOut,
   firstTelegramDestination,
+  getBlueskyInboxState,
   ingestEvent,
   listPostMedia,
   markApplied,
+  markBlueskySyncSuccess,
   QUEUE_NAMES,
   readCredential,
+  recordBlueskySyncFailure,
   recordDeadLetter,
   recordFailure,
   recordUsage,
@@ -26,7 +29,8 @@ export {
   pollTelegramInbound,
   startWorkers,
   stopWorkers,
+  storeCredential,
   updateTargetStatus,
 } from '@relay/core';
 
-export { resolve } from '@relay/adapters';
+export { AuthExpired, resolve } from '@relay/adapters';

@@ -10,6 +10,7 @@ import {
   upsertMessage,
 } from './inbox';
 import { listAccounts, setAccountHealth, upsertAccount } from './accounts';
+import { buildEvent, fanOut } from './outbound';
 import { recomputePostStatus, updateTargetStatus } from './publishing';
 import { sql } from 'drizzle-orm';
 import { db, row, rows } from '../db/client';
@@ -68,7 +69,7 @@ export async function applyEvent(
 
   let applied = 0;
   for (const event of events) {
-    await applyOne(profile.id, profile.tenantId, event);
+    await applyOne(profile.id, profile.tenantId, event, raw);
     applied += 1;
   }
 
@@ -156,7 +157,12 @@ function conversationParticipant(
   return participant;
 }
 
-async function applyOne(profileId: string, tenantId: string, event: NormalizedEvent): Promise<void> {
+async function applyOne(
+  profileId: string,
+  tenantId: string,
+  event: NormalizedEvent,
+  raw: Record<string, unknown>
+): Promise<void> {
   // Account-scoped events carry an account reference; resolve it to our row.
   const account =
     event.accountRef && event.kind !== 'account.connected'
@@ -258,6 +264,29 @@ async function applyOne(profileId: string, tenantId: string, event: NormalizedEv
       // Only a genuinely new inbound message raises the badge. A redelivered
       // event must not inflate it.
       if (inbound && saved.inserted) await bumpUnread(conversationId);
+
+      // Bluesky is the only connector whose inbound path has no provider
+      // webhook of its own, so Relay emits the customer event here. Historical
+      // bootstrap messages are stored but never notify.
+      if (
+        inbound &&
+        saved.inserted &&
+        event.platform === 'bluesky' &&
+        raw['historical'] !== true
+      ) {
+        await emitBlueskyInbound({
+          profileId,
+          tenantId,
+          accountId: account.id,
+          conversationId,
+          event,
+          messageId: saved.id,
+        }).catch((error: unknown) => {
+          console.error(
+            `[apply] bluesky inbound fan-out failed: ${(error as Error).message}`
+          );
+        });
+      }
       return;
     }
 
@@ -299,6 +328,60 @@ async function applyOne(profileId: string, tenantId: string, event: NormalizedEv
       // Stored for UI/automation later; no domain write yet.
       return;
   }
+}
+
+/**
+ * Customer webhook for a Bluesky inbound message.
+ *
+ * The event id is derived from the account and provider message id, so an apply
+ * retry dedupes in outbound_deliveries instead of sending a second webhook.
+ */
+async function emitBlueskyInbound(input: {
+  profileId: string;
+  tenantId: string;
+  accountId: string;
+  conversationId: string;
+  event: NormalizedEvent;
+  messageId: string;
+}): Promise<void> {
+  const profile = rows<{ external_id: string }>(
+    await db.execute(sql`
+      SELECT external_id FROM profiles WHERE id = ${input.profileId} LIMIT 1
+    `)
+  )[0];
+
+  const base = buildEvent({
+    type: 'message.received',
+    tenant: {
+      profileId: input.profileId,
+      externalId: profile?.external_id ?? '',
+    },
+    channel: { platform: 'bluesky', accountId: input.accountId },
+    thread: {
+      id: input.conversationId,
+      platform: 'bluesky',
+      ref: input.event.conversation?.ref ?? null,
+    },
+    message: {
+      id: input.messageId,
+      externalId: input.event.message?.ref ?? null,
+      direction: 'inbound',
+      senderId: input.event.conversation?.participant?.platformUserRef ?? null,
+      text: input.event.message?.text ?? '',
+      status: 'received',
+      sentAt: input.event.occurredAt,
+    },
+  });
+
+  const event = {
+    ...base,
+    eventId: `evt_bluesky_${input.accountId}_${
+      input.event.message?.ref ?? input.messageId
+    }`,
+    occurredAt: input.event.occurredAt,
+  };
+
+  await fanOut(event, input.tenantId);
 }
 
 async function findConversation(accountId: string, threadRef: string): Promise<string | null> {

@@ -2,6 +2,7 @@ import 'dotenv/config';
 import {
   applyEvent,
   applyPostEvent,
+  AuthExpired,
   claimDueDeliveries,
   claimDueLegs,
   claimNextEvent,
@@ -11,11 +12,14 @@ import {
   deliverOnce,
   enqueue,
   firstTelegramDestination,
+  getBlueskyInboxState,
   ingestEvent,
   listPostMedia,
   markApplied,
+  markBlueskySyncSuccess,
   QUEUE_NAMES,
   readCredential,
+  recordBlueskySyncFailure,
   recordDeadLetter,
   recordFailure,
   recordUsage,
@@ -24,10 +28,12 @@ import {
   resolve,
   startWorkers,
   stopWorkers,
+  storeCredential,
   updateTargetStatus,
   pollTelegramInbound,
 } from './relay-deps';
 import { sql } from 'drizzle-orm';
+import type { RawConversation, RawMessage } from '@relay/adapters';
 import { parseWithAdapter } from './parse';
 /**
  * Queue consumers plus the reconciliation sweeps.
@@ -156,31 +162,86 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
         chatId = destination;
       }
 
-      const result = await adapter.publish.execute(
-        {
-          postId: leg.postId,
-          accountId: leg.accountId,
-          platform: leg.platform as never,
-          // The content and audience travel with the leg; an adapter that does
-          // not use them simply ignores them.
-          content: leg.content ?? undefined,
-          options: {
-            visibility: leg.visibility ?? undefined,
-            accountRef: leg.accountRef,
-            chatId,
+      let adapterCredential = {
+        token: credential.token,
+        refreshToken: credential.refreshToken,
+        accountRef: credential.accountRef,
+        expiresAt: credential.expiresAt,
+        extra: credential.extra,
+      };
+
+      const execute = () =>
+        adapter.publish!.execute(
+          {
+            postId: leg.postId,
+            accountId: leg.accountId,
+            platform: leg.platform as never,
+            // The content and audience travel with the leg; an adapter that does
+            // not use them simply ignores them.
+            content: leg.content ?? undefined,
+            options: {
+              visibility: leg.visibility ?? undefined,
+              accountRef: leg.accountRef,
+              chatId,
+            },
           },
-        },
-        media,
-        { token: credential.token, accountRef: credential.accountRef }
+          media,
+          adapterCredential
+        );
+
+      let result = await execute();
+
+      // A provider can report an expired access token as a per-leg error rather
+      // than throwing. Refresh once, persist the rotated pair, and retry safely.
+      if (
+        result.status !== 'published' &&
+        result.error?.code === 'auth_expired' &&
+        adapter.connect.refresh &&
+        adapterCredential.refreshToken
+      ) {
+        const refreshed = await adapter.connect.refresh(
+          {
+            id: leg.accountId,
+            platform: leg.platform as never,
+            platformAccountRef: leg.accountRef,
+          },
+          adapterCredential
+        );
+
+        await storeCredential(leg.accountId, refreshed);
+
+        adapterCredential = {
+          token: refreshed.token,
+          refreshToken: refreshed.refreshToken,
+          accountRef: refreshed.accountRef,
+          expiresAt: refreshed.expiresAt,
+          extra: refreshed.extra,
+        };
+
+        result = await execute();
+      }
+
+      const nextAttempt = leg.attempts + 1;
+      const exhausted = result.status !== 'published' && nextAttempt >= 5;
+      const backoffMs = Math.min(
+        10 * 60_000,
+        30_000 * 2 ** Math.min(Math.max(nextAttempt - 1, 0), 5)
       );
 
       await updateTargetStatus({
         postId: leg.postId,
         accountId: leg.accountId,
-        status: result.status === 'published' ? 'published' : 'pending',
+        status:
+          result.status === 'published' ? 'published' : exhausted ? 'failed' : 'pending',
         platformPostRef: result.platformPostRef,
         platformUrl: result.platformUrl,
-        errorMessage: result.error?.message ?? null,
+        errorCode: result.error?.code ?? null,
+        errorMessage:
+          result.error?.message ?? (exhausted ? 'Retry limit reached.' : null),
+        nextAttemptAt:
+          result.status === 'published' || exhausted
+            ? null
+            : new Date(Date.now() + backoffMs).toISOString(),
       });
 
       await recordUsage({
@@ -272,6 +333,20 @@ async function sweep(): Promise<void> {
     await enqueue(QUEUE_NAMES.applyEvent, row.id);
   }
 
+  // A crash between claim and update leaves a leg in `publishing` with no job.
+  // Recover stale claims; 15 minutes is longer than any expected image upload.
+  const stale = (await db.execute(sql`
+    UPDATE post_targets
+    SET status = 'pending', next_attempt_at = now(), updated_at = now()
+    WHERE status = 'publishing'
+      AND updated_at < now() - interval '15 minutes'
+    RETURNING post_id
+  `)) as unknown as { rows: Array<{ post_id: string }> };
+
+  if (stale.rows.length > 0) {
+    log(`requeued ${stale.rows.length} stale publishing leg(s)`);
+  }
+
   const posts = (await db.execute(sql`
     SELECT post_id FROM post_targets WHERE status = 'pending'
     AND (next_attempt_at IS NULL OR next_attempt_at <= now())
@@ -279,7 +354,7 @@ async function sweep(): Promise<void> {
   `)) as unknown as { rows: Array<{ post_id: string }> };
 
   for (const row of posts.rows) {
-    await enqueue(QUEUE_NAMES.dispatchPost, row.post_id);
+    await enqueue(QUEUE_NAMES.dispatchPost, row.post_id, {}, { retry: true });
   }
 
   // Outbound events to consumers. A Redis wipe or a crash between fan-out and
@@ -516,6 +591,230 @@ async function pollDiscordInbound(): Promise<{ processed: number }> {
   return { processed };
 }
 
+/**
+ * Bluesky DM sync.
+ *
+ * Preferred path: the provider's opaque chat-log cursor. When the PDS does not
+ * implement getLog, the worker falls back to recent conversation history. The
+ * cursor advances only after every item in the page is durably ingested, so a
+ * crash replays and deduplication absorbs it. Pre-connection history is marked
+ * historical and does not emit customer notifications.
+ */
+const blueskyWarned = new Set<string>();
+
+interface BlueskyAccountRow {
+  id: string;
+  tenant_id: string;
+  platform_account_ref: string;
+  display_name: string | null;
+  capabilities: Record<string, unknown> | null;
+}
+
+async function pollBlueskyInbound(): Promise<{ processed: number }> {
+  const result = (await db.execute(sql`
+    SELECT id, tenant_id, platform_account_ref, display_name, capabilities
+    FROM accounts
+    WHERE platform = 'bluesky' AND status = 'active'
+  `)) as unknown as { rows: BlueskyAccountRow[] };
+
+  let processed = 0;
+
+  for (const account of result.rows) {
+    const capabilities = account.capabilities as { inbox?: boolean } | null;
+    if (capabilities && capabilities.inbox === false) continue;
+
+    let credential: Awaited<ReturnType<typeof readCredential>>;
+    try {
+      credential = await readCredential(account.id);
+    } catch {
+      continue;
+    }
+
+    const adapter = resolve('bluesky');
+    if (!adapter.inbox) continue;
+
+    const adapterAccount = {
+      id: account.id,
+      platform: 'bluesky' as const,
+      platformAccountRef: account.platform_account_ref,
+      displayName: account.display_name ?? undefined,
+    };
+
+    const call = async <T>(fn: (cred: typeof credential) => Promise<T>): Promise<T> => {
+      try {
+        return await fn(credential);
+      } catch (error) {
+        if (
+          !(error instanceof AuthExpired) ||
+          !credential.refreshToken ||
+          !adapter.connect.refresh
+        ) {
+          throw error;
+        }
+        credential = await adapter.connect.refresh(adapterAccount, credential);
+        await storeCredential(account.id, credential);
+        return fn(credential);
+      }
+    };
+
+    let state: { cursor: string | null; bootstrapped: boolean } = {
+      cursor: null,
+      bootstrapped: false,
+    };
+
+    try {
+      state = await getBlueskyInboxState(account.id);
+    } catch (error) {
+      log(`bluesky state read failed for ${account.id}: ${msg(error)}`);
+    }
+
+    const historical = !state.cursor && !state.bootstrapped;
+
+    const ingest = async (
+      message: RawMessage,
+      participant: Record<string, unknown>,
+      viaLog: boolean
+    ): Promise<boolean> => {
+      if (!message.ref || !message.conversationRef) return true;
+      // History polling is inbound-only; the chat log carries both directions so
+      // an outbound row can reconcile with its provider message id.
+      if (!viaLog && message.direction !== 'inbound') return true;
+
+      const eventId = `bluesky_${message.conversationRef}_${message.ref}`;
+      const payload = {
+        type: 'bluesky.dm',
+        accountRef: account.platform_account_ref,
+        conversationRef: message.conversationRef,
+        participant,
+        historical,
+        message: {
+          ref: message.ref,
+          direction: message.direction,
+          text: message.text,
+          sentAt: message.sentAt ?? new Date().toISOString(),
+        },
+      };
+
+      try {
+        const outcome = await ingestEvent({
+          id: eventId,
+          platform: 'bluesky',
+          eventName: 'message.received',
+          payload,
+        });
+        if (outcome !== 'duplicate') {
+          await enqueue(QUEUE_NAMES.applyEvent, eventId);
+          processed += 1;
+        }
+        return true;
+      } catch (error) {
+        log(`bluesky ingest failed ${eventId}: ${msg(error)}`);
+        return false;
+      }
+    };
+
+    let conversationMap = new Map<string, RawConversation>();
+
+    try {
+      const conversations = await call((cred) =>
+        adapter.inbox!.listConversations(adapterAccount, cred)
+      );
+      conversationMap = new Map(conversations.items.map((conversation) => [conversation.ref, conversation]));
+    } catch (error) {
+      // Participants are a display nicety, but a failure here is still a sync
+      // problem: record it so the Channels/Events surface can show it.
+      await recordBlueskySyncFailure(account.id, account.tenant_id, msg(error));
+      if (!blueskyWarned.has(`map:${account.id}`)) {
+        blueskyWarned.add(`map:${account.id}`);
+        log(
+          `bluesky conversation map unavailable for ${account.platform_account_ref}: ${msg(error)}`
+        );
+      }
+    }
+
+    if (adapter.inbox.sync) {
+      try {
+        const page = await call((cred) =>
+          adapter.inbox!.sync!(adapterAccount, cred, state.cursor ?? undefined)
+        );
+
+        let ok = true;
+        for (const message of page.items) {
+          const participant = (conversationMap.get(message.conversationRef)?.participant ??
+            {}) as Record<string, unknown>;
+          if (!(await ingest(message, participant, true))) {
+            ok = false;
+            break;
+          }
+        }
+
+        if (ok) {
+          await markBlueskySyncSuccess(account.id, account.tenant_id, page.nextCursor ?? null);
+          continue;
+        }
+
+        await recordBlueskySyncFailure(account.id, account.tenant_id, 'chat log ingest failed');
+      } catch (error) {
+        await recordBlueskySyncFailure(account.id, account.tenant_id, msg(error));
+        if (!blueskyWarned.has(`log:${account.id}`)) {
+          blueskyWarned.add(`log:${account.id}`);
+          log(
+            `bluesky chat log unavailable for ${account.platform_account_ref}; using history: ${msg(error)}`
+          );
+        }
+      }
+    }
+
+    // Fallback: recent conversation history. Inbound-only and deduped.
+    if (conversationMap.size === 0) {
+      try {
+        const conversations = await call((cred) =>
+          adapter.inbox!.listConversations(adapterAccount, cred)
+        );
+        conversationMap = new Map(
+          conversations.items.map((conversation) => [conversation.ref, conversation])
+        );
+      } catch (error) {
+        if (!blueskyWarned.has(account.id)) {
+          blueskyWarned.add(account.id);
+          log(`bluesky sync stalled for ${account.platform_account_ref}: ${msg(error)}`);
+        }
+        continue;
+      }
+    }
+
+    let fallbackOk = true;
+
+    for (const conversation of [...conversationMap.values()].slice(0, 10)) {
+      let page: { items: RawMessage[] } | null = null;
+
+      try {
+        page = await call((cred) =>
+          adapter.inbox!.listMessages(adapterAccount, cred, conversation)
+        );
+      } catch {
+        fallbackOk = false;
+        continue;
+      }
+
+      if (!page) continue;
+
+      for (const message of page.items) {
+        const participant = (conversation.participant ?? {}) as Record<string, unknown>;
+        if (!(await ingest(message, participant, false))) fallbackOk = false;
+      }
+    }
+
+    if (fallbackOk) {
+      await markBlueskySyncSuccess(account.id, account.tenant_id, null);
+    } else {
+      await recordBlueskySyncFailure(account.id, account.tenant_id, 'history ingest failed');
+    }
+  }
+
+  return { processed };
+}
+
 async function main(): Promise<void> {
   log(`started · concurrency ${config.WORKER_CONCURRENCY}`);
   log(`redis ${config.REDIS_URL}`);
@@ -566,6 +865,25 @@ async function main(): Promise<void> {
           .catch((e) => log(`discord poll: ${msg(e)}`)),
       5_000
     ),
+    // Bluesky has no private-DM webhook. 0 disables the poll entirely.
+    ...(Number(process.env.BLUESKY_DM_SYNC_INTERVAL_SECONDS ?? 30) > 0
+      ? [
+          setInterval(
+            () =>
+              void pollBlueskyInbound()
+                .then((result) => {
+                  if (result.processed > 0) {
+                    log(`bluesky inbound: ${result.processed} new message(s)`);
+                  }
+                })
+                .catch((e) => log(`bluesky poll: ${msg(e)}`)),
+            Math.max(
+              15_000,
+              Number(process.env.BLUESKY_DM_SYNC_INTERVAL_SECONDS ?? 30) * 1000
+            )
+          ),
+        ]
+      : []),
   ];
 
   const stop = async (): Promise<void> => {
