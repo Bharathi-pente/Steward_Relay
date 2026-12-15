@@ -23,6 +23,13 @@ const TEMP_TTL_DAYS = 7;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_CONTENT_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
 
+/**
+ * YouTube video cap for the POC. The bytes live in Postgres with images; this
+ * is deliberately small and is the first thing to move to object storage.
+ */
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const VIDEO_CONTENT_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
+
 export interface MediaAsset {
   id: string;
   tenantId: string;
@@ -45,6 +52,10 @@ export interface PostMediaAsset {
 
 export function isSupportedImage(contentType: string): boolean {
   return IMAGE_CONTENT_TYPES.has(contentType.toLowerCase());
+}
+
+export function isSupportedVideo(contentType: string): boolean {
+  return VIDEO_CONTENT_TYPES.has(contentType.toLowerCase());
 }
 
 export function kindFromContentType(contentType: string): MediaAsset['kind'] {
@@ -104,6 +115,55 @@ export async function storeUpload(input: {
   }
   if (input.bytes.length > MAX_IMAGE_BYTES) {
     throw invalid('Images must be 8 MB or smaller.');
+  }
+
+  const asset = await recordUpload({
+    tenantId: input.tenantId,
+    profileId: input.profileId ?? null,
+    filename: input.filename,
+    contentType,
+    bytes: input.bytes.length,
+    checksum: checksum(input.bytes),
+    storageKey: 'db:pending',
+    publicUrl: '',
+  });
+
+  const storageKey = `db:${asset.id}`;
+  const publicUrl = `/api/media/${asset.id}`;
+
+  await db.execute(sql`
+    INSERT INTO media_blobs (asset_id, data) VALUES (${asset.id}, ${input.bytes})
+    ON CONFLICT (asset_id) DO UPDATE SET data = EXCLUDED.data
+  `);
+  await db.execute(sql`
+    UPDATE media_assets SET storage_key = ${storageKey}, public_url = ${publicUrl}
+    WHERE id = ${asset.id}
+  `);
+
+  return { ...asset, storageKey, publicUrl };
+}
+
+/**
+ * Store a video for the YouTube publisher. The 50 MB POC cap keeps Postgres and
+ * worker memory bounded; the adapter still streams it to YouTube in 8 MiB
+ * resumable chunks.
+ */
+export async function storeVideoUpload(input: {
+  tenantId: string;
+  profileId?: string | null;
+  filename: string;
+  contentType: string;
+  bytes: Buffer;
+}): Promise<MediaAsset> {
+  const contentType = input.contentType.toLowerCase();
+  if (!VIDEO_CONTENT_TYPES.has(contentType)) {
+    throw invalid('Only MP4, MOV or WebM videos are supported.');
+  }
+  if (input.bytes.length === 0) {
+    throw invalid('The video is empty.');
+  }
+  if (input.bytes.length > MAX_VIDEO_BYTES) {
+    throw invalid('Videos must be 50 MB or smaller for this POC.');
   }
 
   const asset = await recordUpload({

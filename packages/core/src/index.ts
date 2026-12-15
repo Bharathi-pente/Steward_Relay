@@ -161,6 +161,7 @@ export {
   updateTargetStatus,
   claimDueLegs,
   cancelPost,
+  retryBlueskyAuthFailures,
   nextQueueSlot,
   findDuplicateTarget,
   type PostView,
@@ -172,6 +173,7 @@ export {
 export {
   recordUpload,
   storeUpload,
+  storeVideoUpload,
   readAssetBytes,
   getAsset,
   assertMediaOwned,
@@ -182,8 +184,10 @@ export {
   listMedia,
   checksum,
   isSupportedImage,
+  isSupportedVideo,
   kindFromContentType,
   MAX_IMAGE_BYTES,
+  MAX_VIDEO_BYTES,
   type MediaAsset,
   type PostMediaAsset,
 } from './services/media';

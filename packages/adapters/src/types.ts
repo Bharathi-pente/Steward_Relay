@@ -18,7 +18,8 @@ export type PlatformKey =
   | 'imessage'
   | 'linkedin'
   | 'discord'
-  | 'bluesky';
+  | 'bluesky'
+  | 'youtube';
 
 export interface AdapterCapabilities {
   publish: boolean;
@@ -277,7 +278,11 @@ export interface PlatformAdapter {
       | { kind: 'selection'; options: SelectionOption[] }
     >;
     complete(ctx: ConnectCtx, payload: unknown): Promise<ConnectedAccount>;
-    refresh?(account: Account, cred: Credential): Promise<Credential>;
+    refresh?(
+      account: Account,
+      cred: Credential,
+      app?: ConnectCtx['app']
+    ): Promise<Credential>;
     health(account: Account, cred: Credential): Promise<AccountHealth>;
     disconnect(account: Account, cred: Credential): Promise<void>;
   };
@@ -289,6 +294,19 @@ export interface PlatformAdapter {
       media: ResolvedMedia[],
       cred: Credential
     ): Promise<PublishResult>;
+    /**
+     * Asynchronous provider state after upload acceptance, e.g. YouTube
+     * processing. Optional because most publishers are synchronous.
+     */
+    status?(
+      acct: Account,
+      cred: Credential,
+      providerPostRef: string
+    ): Promise<{
+      uploadStatus?: string;
+      processingStatus?: string;
+      privacyStatus?: string;
+    }>;
   };
 
   inbox?: {

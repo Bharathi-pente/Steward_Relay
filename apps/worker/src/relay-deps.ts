@@ -3,6 +3,7 @@
 export {
   applyEvent,
   applyPostEvent,
+  buildEvent,
   claimDueDeliveries,
   claimDueLegs,
   claimNextEvent,
@@ -14,6 +15,7 @@ export {
   fanOut,
   firstTelegramDestination,
   getBlueskyInboxState,
+  getOAuthAppSecret,
   ingestEvent,
   listPostMedia,
   markApplied,
@@ -30,6 +32,7 @@ export {
   startWorkers,
   stopWorkers,
   storeCredential,
+  toConnectApp,
   updateTargetStatus,
 } from '@relay/core';
 

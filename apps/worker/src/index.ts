@@ -3,6 +3,7 @@ import {
   applyEvent,
   applyPostEvent,
   AuthExpired,
+  buildEvent,
   claimDueDeliveries,
   claimDueLegs,
   claimNextEvent,
@@ -11,8 +12,10 @@ import {
   db,
   deliverOnce,
   enqueue,
+  fanOut,
   firstTelegramDestination,
   getBlueskyInboxState,
+  getOAuthAppSecret,
   ingestEvent,
   listPostMedia,
   markApplied,
@@ -29,6 +32,7 @@ import {
   startWorkers,
   stopWorkers,
   storeCredential,
+  toConnectApp,
   updateTargetStatus,
   pollTelegramInbound,
 } from './relay-deps';
@@ -180,6 +184,7 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
             // not use them simply ignores them.
             content: leg.content ?? undefined,
             options: {
+              ...leg.options,
               visibility: leg.visibility ?? undefined,
               accountRef: leg.accountRef,
               chatId,
@@ -199,13 +204,17 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
         adapter.connect.refresh &&
         adapterCredential.refreshToken
       ) {
+        const tenantId = await tenantOf(leg.accountId);
+        const app = await getOAuthAppSecret(tenantId, leg.platform).catch(() => null);
+
         const refreshed = await adapter.connect.refresh(
           {
             id: leg.accountId,
             platform: leg.platform as never,
             platformAccountRef: leg.accountRef,
           },
-          adapterCredential
+          adapterCredential,
+          toConnectApp(app)
         );
 
         await storeCredential(leg.accountId, refreshed);
@@ -815,6 +824,161 @@ async function pollBlueskyInbound(): Promise<{ processed: number }> {
   return { processed };
 }
 
+/**
+ * YouTube processing is asynchronous: upload acceptance is not a finished
+ * public video. Poll owned uploads until terminal and emit a customer event
+ * once per terminal transition.
+ */
+const youtubeWarned = new Set<string>();
+
+async function pollYoutubeProcessing(): Promise<{ checked: number }> {
+  const result = (await db.execute(sql`
+    SELECT pt.post_id, pt.account_id, pt.platform_post_ref AS video_id,
+           p.options->>'title' AS title,
+           a.platform_account_ref AS account_ref,
+           a.display_name AS channel_title,
+           a.tenant_id, a.profile_id,
+           yv.processing_status AS previous_status
+    FROM post_targets pt
+    JOIN posts p ON p.id = pt.post_id
+    JOIN accounts a ON a.id = pt.account_id
+    LEFT JOIN youtube_videos yv
+      ON yv.post_id = pt.post_id AND yv.account_id = pt.account_id
+    WHERE pt.platform = 'youtube'
+      AND pt.status = 'published'
+      AND pt.platform_post_ref IS NOT NULL
+      AND pt.updated_at > now() - interval '7 days'
+      AND (yv.processing_status IS NULL OR yv.processing_status NOT IN ('succeeded', 'failed'))
+      AND (yv.last_polled_at IS NULL OR yv.last_polled_at < now() - interval '2 minutes')
+    ORDER BY pt.updated_at DESC
+    LIMIT 10
+  `)) as unknown as {
+    rows: Array<{
+      post_id: string;
+      account_id: string;
+      video_id: string;
+      title: string | null;
+      account_ref: string;
+      channel_title: string | null;
+      tenant_id: string;
+      profile_id: string;
+      previous_status: string | null;
+    }>;
+  };
+
+  let checked = 0;
+
+  for (const row of result.rows) {
+    let credential: Awaited<ReturnType<typeof readCredential>>;
+    try {
+      credential = await readCredential(row.account_id);
+    } catch {
+      continue;
+    }
+
+    const adapter = resolve('youtube');
+    const statusFn = adapter.publish?.status;
+    if (!statusFn) continue;
+
+    const account = {
+      id: row.account_id,
+      platform: 'youtube' as const,
+      platformAccountRef: row.account_ref,
+      displayName: row.channel_title ?? undefined,
+    };
+
+    const call = async <T>(fn: (cred: typeof credential) => Promise<T>): Promise<T> => {
+      try {
+        return await fn(credential);
+      } catch (error) {
+        if (
+          !(error instanceof AuthExpired) ||
+          !credential.refreshToken ||
+          !adapter.connect.refresh
+        ) {
+          throw error;
+        }
+        const app = await getOAuthAppSecret(row.tenant_id, 'youtube').catch(() => null);
+        credential = await adapter.connect.refresh(account, credential, toConnectApp(app));
+        await storeCredential(row.account_id, credential);
+        return fn(credential);
+      }
+    };
+
+    let status: Awaited<ReturnType<typeof statusFn>>;
+    try {
+      status = await call((cred) => statusFn(account, cred, row.video_id));
+    } catch (error) {
+      if (!youtubeWarned.has(row.video_id)) {
+        youtubeWarned.add(row.video_id);
+        log(`youtube status ${row.video_id}: ${msg(error)}`);
+      }
+      continue;
+    }
+
+    await db.execute(sql`
+      INSERT INTO youtube_videos
+        (post_id, account_id, video_id, title, privacy_status, upload_status,
+         processing_status, last_polled_at, updated_at)
+      VALUES (${row.post_id}, ${row.account_id}, ${row.video_id}, ${row.title},
+              ${status.privacyStatus ?? null}, ${status.uploadStatus ?? null},
+              ${status.processingStatus ?? null}, now(), now())
+      ON CONFLICT (post_id, account_id) DO UPDATE SET
+        video_id          = EXCLUDED.video_id,
+        title             = COALESCE(EXCLUDED.title, youtube_videos.title),
+        privacy_status    = EXCLUDED.privacy_status,
+        upload_status     = EXCLUDED.upload_status,
+        processing_status = EXCLUDED.processing_status,
+        last_polled_at    = now(),
+        updated_at        = now()
+    `);
+
+    checked += 1;
+
+    const processing = status.processingStatus;
+    if (
+      processing &&
+      (processing === 'succeeded' || processing === 'failed') &&
+      processing !== row.previous_status
+    ) {
+      const profile = (await db.execute(sql`
+        SELECT external_id FROM profiles WHERE id = ${row.profile_id} LIMIT 1
+      `)) as unknown as { rows: Array<{ external_id: string }> };
+
+      const base = buildEvent({
+        type: processing === 'succeeded' ? 'video.processed' : 'video.failed',
+        tenant: {
+          profileId: row.profile_id,
+          externalId: profile.rows[0]?.external_id ?? '',
+        },
+        channel: { platform: 'youtube', accountId: row.account_id },
+        post: {
+          id: row.post_id,
+          externalVideoId: row.video_id,
+          processingStatus: processing,
+          privacyStatus: status.privacyStatus ?? null,
+          uploadStatus: status.uploadStatus ?? null,
+        },
+      });
+
+      await fanOut(
+        {
+          ...base,
+          eventId: `evt_youtube_${row.video_id}_${processing}`,
+          occurredAt: new Date().toISOString(),
+        },
+        row.tenant_id
+      ).catch((error: unknown) => {
+        log(`youtube event fan-out failed: ${msg(error)}`);
+      });
+
+      log(`youtube ${row.video_id}: ${processing}`);
+    }
+  }
+
+  return { checked };
+}
+
 async function main(): Promise<void> {
   log(`started · concurrency ${config.WORKER_CONCURRENCY}`);
   log(`redis ${config.REDIS_URL}`);
@@ -880,6 +1044,25 @@ async function main(): Promise<void> {
             Math.max(
               15_000,
               Number(process.env.BLUESKY_DM_SYNC_INTERVAL_SECONDS ?? 30) * 1000
+            )
+          ),
+        ]
+      : []),
+    // Upload acceptance is not processing completion; poll YouTube status.
+    ...(Number(process.env.YOUTUBE_PROCESSING_SYNC_INTERVAL_SECONDS ?? 60) > 0
+      ? [
+          setInterval(
+            () =>
+              void pollYoutubeProcessing()
+                .then((result) => {
+                  if (result.checked > 0) {
+                    log(`youtube status: ${result.checked} video(s) checked`);
+                  }
+                })
+                .catch((e) => log(`youtube status poll: ${msg(e)}`)),
+            Math.max(
+              30_000,
+              Number(process.env.YOUTUBE_PROCESSING_SYNC_INTERVAL_SECONDS ?? 60) * 1000
             )
           ),
         ]

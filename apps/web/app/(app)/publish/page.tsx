@@ -2,6 +2,7 @@ import { listAccounts, listPosts } from '@relay/core';
 import { capabilityMatrix, resolve } from '@relay/adapters';
 import { requireSession } from '@/lib/session';
 import { PublishForm } from './publish-form';
+import { YoutubePostCard } from './youtube-post';
 
 export const dynamic = 'force-dynamic';
 
@@ -62,7 +63,9 @@ export default async function PublishPage() {
   const publishable = accounts.filter(
     (account) =>
       matrix[account.platform]?.publish === true &&
-      Boolean(resolve(account.platform).publish)
+      Boolean(resolve(account.platform).publish) &&
+      // YouTube needs a dedicated video composer, not the text fan-out form.
+      account.platform !== 'youtube'
   );
   const messagingOnly = accounts.filter(
     (account) => matrix[account.platform]?.publish !== true
@@ -73,6 +76,14 @@ export default async function PublishPage() {
   const linkedinIds = accounts
     .filter((account) => account.platform === 'linkedin')
     .map((account) => account.id);
+
+  const youtubeAccounts = accounts
+    .filter((account) => account.platform === 'youtube')
+    .map((account) => ({
+      id: account.id,
+      label: account.displayName ?? account.username ?? 'YouTube channel',
+      disabled: account.status !== 'active',
+    }));
 
   return (
     <>
@@ -96,6 +107,8 @@ export default async function PublishPage() {
           excludedPlatforms={[...new Set(messagingOnly.map((account) => account.platform))]}
         />
 
+        <YoutubePostCard accounts={youtubeAccounts} />
+
         <section className="pub-recent" aria-labelledby="pub-recent-title">
           <div className="pub-recent-head">
             <h3 id="pub-recent-title">Recent posts</h3>
@@ -113,16 +126,19 @@ export default async function PublishPage() {
             <div className="pub-recent-list">
               {posts.map((post) => (
                 <article key={post.id} className="pub-post">
-                  {post.media?.[0]?.url ? (
+                  {post.media?.[0]?.url && post.media[0].kind !== 'video' ? (
                     <img className="pub-post-thumb" src={post.media[0].url} alt="" />
                   ) : (
                     <span className="pub-post-thumb" aria-hidden="true">
-                      Aa
+                      {post.media?.[0]?.kind === 'video' ? 'VID' : 'Aa'}
                     </span>
                   )}
 
                   <div className="pub-post-body">
-                    <p className="pub-post-text">{post.content?.trim() || 'Image post'}</p>
+                    <p className="pub-post-text">
+                      {post.content?.trim() ||
+                        (post.media?.[0]?.kind === 'video' ? 'Video post' : 'Image post')}
+                    </p>
                     <div className="pub-legs">
                       {post.targets.map((target) => (
                         <span
@@ -132,6 +148,7 @@ export default async function PublishPage() {
                         >
                           <span className="dot" aria-hidden="true" />
                           {platformLabel(target.platform)} · {target.status}
+                          {target.processingStatus ? ` · ${target.processingStatus}` : ''}
                         </span>
                       ))}
                     </div>

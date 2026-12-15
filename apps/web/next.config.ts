@@ -10,9 +10,9 @@ const nextConfig: NextConfig = {
   transpilePackages: ['@relay/core', '@relay/adapters'],
   experimental: {
     externalDir: true,
-    // Image posts travel through a server action from the composer; the default
-    // 1 MB limit would reject ordinary photos. Matches the 8 MB adapter cap.
-    serverActions: { bodySizeLimit: '9mb' },
+    // Media travels through a server action from the composer. The image cap is
+    // 8 MB; the YouTube POC video cap is 50 MB, so leave headroom for form data.
+    serverActions: { bodySizeLimit: '60mb' },
   },
   typescript: {
     // A workspace build must not silently succeed with type errors.

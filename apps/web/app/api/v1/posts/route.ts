@@ -3,6 +3,7 @@ import {
   assertAccountsOwned,
   createPost,
   findDuplicateTarget,
+  getAsset,
   getPost,
   hashContent,
   listPosts,
@@ -45,6 +46,7 @@ export const POST = handler(
       scheduledFor?: string;
       timezone?: string;
       visibility?: string;
+      options?: Record<string, unknown>;
       mediaAssetIds?: string[];
     };
 
@@ -88,14 +90,69 @@ export const POST = handler(
 
     const accounts = await assertAccountsOwned(scope, body.profileId, body.accountIds);
     const mediaAssetIds = body.mediaAssetIds ?? [];
-    // The fingerprint covers media too, so image-only posts stay distinct.
-    const contentHash = hashContent([body.content, ...mediaAssetIds]);
+    const options = body.options ?? {};
+    // The fingerprint covers media and platform options, so image/video-only
+    // posts and same-video-different-title posts stay distinct.
+    const optionsFingerprint = Object.keys(options).length
+      ? JSON.stringify(options)
+      : null;
+
+    const contentHash = hashContent([
+      body.content,
+      ...mediaAssetIds,
+      ...(optionsFingerprint ? [optionsFingerprint] : []),
+    ]);
 
     if (!body.content?.trim() && mediaAssetIds.length === 0) {
-      throw Object.assign(new Error('Add text or an image to the post.'), {
+      throw Object.assign(new Error('Add text or media to the post.'), {
         status: 400,
         code: 'validation',
       });
+    }
+
+    if (accounts.some((account) => account.platform === 'youtube')) {
+      const title = String(options['title'] ?? '').trim();
+      const privacy = String(options['privacyStatus'] ?? 'private');
+      const categoryId = String(options['categoryId'] ?? '28');
+      const media = await Promise.all(mediaAssetIds.map((id) => getAsset(scope, id)));
+      const hasVideo = media.some((asset) => asset.kind === 'video');
+
+      if (!hasVideo) {
+        throw Object.assign(new Error('YouTube needs an MP4, MOV or WebM video.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (!title) {
+        throw Object.assign(new Error('YouTube needs a title.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (title.length > 100) {
+        throw Object.assign(new Error('YouTube titles are limited to 100 characters.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (!['private', 'unlisted', 'public'].includes(privacy)) {
+        throw Object.assign(new Error('privacyStatus must be private, unlisted or public.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (!/^\d+$/.test(categoryId)) {
+        throw Object.assign(new Error('categoryId must be a numeric YouTube category id.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if ((body.content ?? '').length > 5000) {
+        throw Object.assign(new Error('YouTube descriptions are limited to 5000 characters.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
     }
 
     // Layer 3: a human double-tap. Reported as success with a link.
@@ -130,6 +187,7 @@ export const POST = handler(
       scheduledFor: body.scheduledFor,
       timezone: body.timezone,
       visibility: body.visibility ?? null,
+      options,
       mediaAssetIds,
       platforms: accounts.map((a) => ({ accountId: a.id, platform: a.platform })),
     });

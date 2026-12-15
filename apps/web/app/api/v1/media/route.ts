@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { storeUpload } from '@relay/core';
+import { storeUpload, storeVideoUpload } from '@relay/core';
 import { handler } from '@/lib/api-handler';
 
 export const runtime = 'nodejs';
@@ -22,16 +22,28 @@ export const POST = handler(
     }
 
     const profileId = form.get('profileId');
-    const asset = await storeUpload({
-      tenantId: scope.tenantId,
-      profileId: typeof profileId === 'string' ? profileId : null,
-      filename: file.name,
-      contentType: file.type,
-      bytes: Buffer.from(await file.arrayBuffer()),
-    });
+    const contentType = file.type || 'application/octet-stream';
+    const bytes = Buffer.from(await file.arrayBuffer());
+
+    const asset = contentType.toLowerCase().startsWith('video/')
+      ? await storeVideoUpload({
+          tenantId: scope.tenantId,
+          profileId: typeof profileId === 'string' ? profileId : null,
+          filename: file.name,
+          contentType,
+          bytes,
+        })
+      : await storeUpload({
+          tenantId: scope.tenantId,
+          profileId: typeof profileId === 'string' ? profileId : null,
+          filename: file.name,
+          contentType,
+          bytes,
+        });
 
     return {
       id: asset.id,
+      kind: asset.kind,
       contentType: asset.contentType,
       bytes: asset.bytes,
       url: asset.publicUrl,

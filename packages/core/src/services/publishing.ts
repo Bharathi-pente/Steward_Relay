@@ -22,6 +22,8 @@ export interface PostView {
   status: string;
   /** Channel-level audience for this post, e.g. LinkedIn PUBLIC/CONNECTIONS. */
   visibility: string | null;
+  /** Platform-specific metadata, e.g. YouTube title/privacy/category. */
+  options: Record<string, unknown>;
   scheduledFor: string | null;
   timezone: string | null;
   publishedAt: string | null;
@@ -37,6 +39,9 @@ export interface PostTargetView {
   platformUrl: string | null;
   errorMessage: string | null;
   attempts: number;
+  /** YouTube asynchronous state; null for other channels. */
+  processingStatus: string | null;
+  uploadStatus: string | null;
 }
 
 export interface PostMediaView {
@@ -82,6 +87,8 @@ export async function createPost(input: {
   timezone?: string;
   /** Optional audience; channels that do not support one ignore it. */
   visibility?: string | null;
+  /** Platform-specific metadata, e.g. YouTube title/privacy/category. */
+  options?: Record<string, unknown>;
   mediaAssetIds?: string[];
   platforms: Array<{ accountId: string; platform: string }>;
 }): Promise<PostView> {
@@ -124,11 +131,12 @@ export async function createPost(input: {
 
   const created = await db.execute(sql`
     INSERT INTO posts (profile_id, tenant_id, content, content_hash, status,
-                       scheduled_for, timezone, queue_id, visibility)
+                       scheduled_for, timezone, queue_id, visibility, options)
     VALUES (${input.profileId}, ${input.tenantId}, ${input.content ?? null}, ${contentHash},
             ${status}, ${input.scheduledFor ?? null}, ${input.timezone ?? null},
             ${input.mode === 'queue' ? await nextQueueId(input.profileId) : null},
-            ${input.visibility ?? null})
+            ${input.visibility ?? null},
+            ${JSON.stringify(input.options ?? {})}::jsonb)
     RETURNING id
   `);
   const postId = row<{ id: string }>(created).id;
@@ -153,6 +161,39 @@ export async function createPost(input: {
   return getPost(input.scope, postId);
 }
 
+/**
+ * After a Bluesky reconnect, revive recent posts that only failed because the
+ * stored session could not be refreshed. The app password is deliberately not
+ * kept, so a rejected refresh token needs a fresh login; the content itself is
+ * still valid.
+ */
+export async function retryBlueskyAuthFailures(accountId: string): Promise<string[]> {
+  const result = await db.execute(sql`
+    UPDATE post_targets pt
+    SET status = 'pending',
+        attempts = 0,
+        error_message = NULL,
+        next_attempt_at = NULL,
+        updated_at = now()
+    FROM posts p
+    WHERE pt.post_id = p.id
+      AND pt.account_id = ${accountId}
+      AND pt.platform = 'bluesky'
+      AND p.status IN ('partial', 'publishing')
+      AND pt.status IN ('failed', 'pending')
+      AND p.created_at > now() - interval '24 hours'
+      AND (
+        pt.error_message IS NULL
+        OR pt.error_message ILIKE '%token%'
+        OR pt.error_message ILIKE '%session%'
+        OR pt.error_message ILIKE '%unreachable%'
+      )
+    RETURNING pt.post_id
+  `);
+
+  return [...new Set(rows<{ post_id: string }>(result).map((r) => r.post_id))];
+}
+
 async function nextQueueId(profileId: string): Promise<string | null> {
   const result = await db.execute(sql`
     SELECT id FROM queues WHERE profile_id = ${profileId} AND is_default = true LIMIT 1
@@ -166,6 +207,7 @@ interface PostRow {
   content: string | null;
   status: string;
   visibility: string | null;
+  options: Record<string, unknown> | null;
   scheduled_for: string | null;
   timezone: string | null;
   published_at: string | null;
@@ -179,11 +221,13 @@ interface TargetRow {
   platform_url: string | null;
   error_message: string | null;
   attempts: number;
+  processing_status: string | null;
+  upload_status: string | null;
 }
 
 export async function getPost(scope: Scope, postId: string): Promise<PostView> {
   const result = await db.execute(sql`
-    SELECT id, profile_id, content, status, visibility, scheduled_for, timezone,
+    SELECT id, profile_id, content, status, visibility, options, scheduled_for, timezone,
            published_at, error_message
     FROM posts
     WHERE id = ${postId} AND tenant_id = ${scope.tenantId}
@@ -196,8 +240,13 @@ export async function getPost(scope: Scope, postId: string): Promise<PostView> {
   assertProfile(scope, post.profile_id);
 
   const targets = await db.execute(sql`
-    SELECT account_id, platform, status, platform_url, error_message, attempts
-    FROM post_targets WHERE post_id = ${postId} ORDER BY platform
+    SELECT pt.account_id, pt.platform, pt.status, pt.platform_url, pt.error_message,
+           pt.attempts, yv.processing_status, yv.upload_status
+    FROM post_targets pt
+    LEFT JOIN youtube_videos yv
+      ON yv.post_id = pt.post_id AND yv.account_id = pt.account_id
+    WHERE pt.post_id = ${postId}
+    ORDER BY pt.platform
   `);
 
   const mediaResult = await db.execute(sql`
@@ -214,6 +263,7 @@ export async function getPost(scope: Scope, postId: string): Promise<PostView> {
     content: post.content,
     status: post.status,
     visibility: post.visibility,
+    options: post.options ?? {},
     scheduledFor: post.scheduled_for,
     timezone: post.timezone,
     publishedAt: post.published_at,
@@ -236,6 +286,8 @@ export async function getPost(scope: Scope, postId: string): Promise<PostView> {
       platformUrl: t.platform_url,
       errorMessage: t.error_message,
       attempts: t.attempts,
+      processingStatus: t.processing_status,
+      uploadStatus: t.upload_status,
     })),
   };
 }
@@ -324,6 +376,8 @@ export interface DueLeg {
   content: string | null;
   /** Audience for channels that support one; null means the channel default. */
   visibility: string | null;
+  /** Platform-specific post metadata. */
+  options: Record<string, unknown>;
   scheduledFor: string | null;
   timezone: string | null;
   attempts: number;
@@ -355,6 +409,7 @@ export async function claimDueLegs(limit = 20): Promise<DueLeg[]> {
     RETURNING pt.post_id, pt.account_id, pt.platform, pt.attempts,
               (SELECT content FROM posts WHERE id = pt.post_id) AS content,
               (SELECT visibility FROM posts WHERE id = pt.post_id) AS visibility,
+              (SELECT options FROM posts WHERE id = pt.post_id) AS options,
               (SELECT scheduled_for FROM posts WHERE id = pt.post_id) AS scheduled_for,
               (SELECT timezone FROM posts WHERE id = pt.post_id) AS timezone,
               (SELECT platform_account_ref FROM accounts WHERE id = pt.account_id) AS account_ref
@@ -367,6 +422,7 @@ export async function claimDueLegs(limit = 20): Promise<DueLeg[]> {
     account_ref: string;
     content: string | null;
     visibility: string | null;
+    options: Record<string, unknown> | null;
     scheduled_for: string | null;
     timezone: string | null;
     attempts: number;
@@ -377,6 +433,7 @@ export async function claimDueLegs(limit = 20): Promise<DueLeg[]> {
     accountRef: r.account_ref,
     content: r.content,
     visibility: r.visibility,
+    options: r.options ?? {},
     scheduledFor: r.scheduled_for,
     timezone: r.timezone,
     attempts: r.attempts,

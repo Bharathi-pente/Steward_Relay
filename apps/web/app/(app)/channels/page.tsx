@@ -13,6 +13,7 @@ import type { ConnectionView } from './telegram-panel';
 import type { ImessageConnectionView } from './imessage-panel';
 import type { LinkedInAccountView } from './linkedin-panel';
 import type { BlueskyAccountView } from './bluesky-panel';
+import type { YoutubeAccountView } from './youtube-panel';
 import { ChannelsBoard } from './channels-board';
 
 export const dynamic = 'force-dynamic';
@@ -32,12 +33,13 @@ export default async function ChannelsPage({
     linkedin?: string;
     slack?: string;
     discord?: string;
+    youtube?: string;
     reason?: string;
     accountId?: string;
   }>;
 }) {
   const session = await requireSession();
-  const { linkedin, slack, discord, reason } = await searchParams;
+  const { linkedin, slack, discord, youtube, reason } = await searchParams;
 
   // Disconnected rows must be listed too: their bot id stays reserved, so this
   // page is the only place a reconnect can be offered.
@@ -179,9 +181,20 @@ export default async function ChannelsPage({
       ),
     }));
 
-  const [slackApp, discordApp] = await Promise.all([
+  const youtubeAccounts: YoutubeAccountView[] = accounts
+    .filter((account) => account.platform === 'youtube')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      channelId: account.platformAccountRef,
+      needsReconnect: account.needsReconnect,
+    }));
+
+  const [slackApp, discordApp, youtubeApp] = await Promise.all([
     getOAuthApp(session.scope.tenantId, 'slack'),
     getOAuthApp(session.scope.tenantId, 'discord'),
+    getOAuthApp(session.scope.tenantId, 'youtube'),
   ]);
 
   const slackConfigured =
@@ -201,6 +214,14 @@ export default async function ChannelsPage({
         process.env.DISCORD_BOT_TOKEN
     );
 
+  const youtubeConfigured =
+    Boolean(youtubeApp) ||
+    Boolean(
+      process.env.YOUTUBE_CLIENT_ID &&
+        process.env.YOUTUBE_CLIENT_SECRET &&
+        process.env.YOUTUBE_REDIRECT_URI
+    );
+
   const appUrl = process.env.APP_URL ?? '';
   const baseUrl = appUrl.replace(/\/$/, '');
   const suggestedRedirect = appUrl.startsWith('https://')
@@ -211,6 +232,9 @@ export default async function ChannelsPage({
     : '';
   const discordRedirect = appUrl.startsWith('https://')
     ? `${baseUrl}/api/v1/connect/discord/callback`
+    : '';
+  const youtubeRedirect = appUrl.startsWith('https://')
+    ? `${baseUrl}/api/v1/connect/youtube/callback`
     : '';
 
   // Slack events are received by the ingress, not the web app.
@@ -226,7 +250,8 @@ export default async function ChannelsPage({
           linkedinAccounts.length === 0 &&
           slackAccounts.length === 0 &&
           discordAccounts.length === 0 &&
-          blueskyAccounts.length === 0
+          blueskyAccounts.length === 0 &&
+          youtubeAccounts.length === 0
             ? 'Nothing connected yet'
             : [
                 live.length > 0
@@ -241,6 +266,7 @@ export default async function ChannelsPage({
                 slackAccounts.length > 0 ? `Slack ${slackAccounts.length}` : null,
                 discordAccounts.length > 0 ? `Discord ${discordAccounts.length}` : null,
                 blueskyAccounts.length > 0 ? `Bluesky ${blueskyAccounts.length}` : null,
+                youtubeAccounts.length > 0 ? `YouTube ${youtubeAccounts.length}` : null,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -290,6 +316,20 @@ export default async function ChannelsPage({
         </div>
       ) : null}
 
+      {youtube === 'connected' ? (
+        <div className="note ok" style={{ marginBottom: 'var(--s4)' }}>
+          <span>YouTube connected. You can upload videos from Publish.</span>
+        </div>
+      ) : null}
+      {youtube === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            YouTube connection failed ({reason ?? 'unknown'}). Nothing was saved — check the Google
+            OAuth client and test-user access.
+          </span>
+        </div>
+      ) : null}
+
       <ChannelsBoard
         telegram={channels}
         imessage={imessage}
@@ -317,6 +357,13 @@ export default async function ChannelsPage({
         }}
         discordRedirect={discordRedirect}
         bluesky={blueskyAccounts}
+        youtube={youtubeAccounts}
+        youtubeApp={{
+          configured: youtubeConfigured,
+          clientId: youtubeApp?.clientId,
+          redirectUri: youtubeApp?.redirectUri,
+        }}
+        youtubeRedirect={youtubeRedirect}
       />
     </div>
   );

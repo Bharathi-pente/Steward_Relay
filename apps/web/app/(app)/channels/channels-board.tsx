@@ -7,6 +7,11 @@ import { LinkedInPanel, type LinkedInAccountView } from './linkedin-panel';
 import { SlackPanel, type SlackAccountView, type SlackAppView } from './slack-panel';
 import { DiscordPanel, type DiscordAccountView, type DiscordAppView } from './discord-panel';
 import { BlueskyPanel, type BlueskyAccountView } from './bluesky-panel';
+import {
+  YoutubePanel,
+  type YoutubeAccountView,
+  type YoutubeAppView,
+} from './youtube-panel';
 
 /**
  * Channels board.
@@ -16,7 +21,14 @@ import { BlueskyPanel, type BlueskyAccountView } from './bluesky-panel';
  * detail markup is never duplicated: the tile is only a summary of it.
  */
 
-type ChannelKey = 'telegram' | 'imessage' | 'linkedin' | 'slack' | 'discord' | 'bluesky';
+type ChannelKey =
+  | 'telegram'
+  | 'imessage'
+  | 'linkedin'
+  | 'slack'
+  | 'discord'
+  | 'bluesky'
+  | 'youtube';
 
 interface Tone {
   label: string;
@@ -90,6 +102,7 @@ const MARKS: Record<ChannelKey, CSSProperties> = {
   slack: { background: 'linear-gradient(135deg, #611f69, #4a154b)' },
   discord: { background: 'linear-gradient(135deg, #5865f2, #4752c4)' },
   bluesky: { background: 'linear-gradient(135deg, #2f9bff, #0085ff)' },
+  youtube: { background: 'linear-gradient(135deg, #ff3333, #cc0000)' },
 };
 
 const MARK_LABEL: Record<ChannelKey, string> = {
@@ -99,6 +112,7 @@ const MARK_LABEL: Record<ChannelKey, string> = {
   slack: 'SL',
   discord: 'DC',
   bluesky: 'BS',
+  youtube: 'YT',
 };
 
 export function ChannelsBoard({
@@ -115,6 +129,9 @@ export function ChannelsBoard({
   discordApp,
   discordRedirect,
   bluesky,
+  youtube,
+  youtubeApp,
+  youtubeRedirect,
 }: {
   telegram: ConnectionView[];
   imessage: ImessageConnectionView[];
@@ -129,6 +146,9 @@ export function ChannelsBoard({
   discordApp: DiscordAppView;
   discordRedirect: string;
   bluesky: BlueskyAccountView[];
+  youtube: YoutubeAccountView[];
+  youtubeApp: YoutubeAppView;
+  youtubeRedirect: string;
 }) {
   const [open, setOpen] = useState<ChannelKey | null>(null);
 
@@ -209,6 +229,16 @@ export function ChannelsBoard({
         ? { label: 'needs reconnect', tone: 'warn' }
         : { label: 'ready to connect', tone: 'info' };
 
+  const ytActive = youtube.filter((account) => account.status === 'active').length;
+  const ytStatus: Tone =
+    ytActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : youtube.length > 0
+        ? { label: 'needs reconnect', tone: 'warn' }
+        : youtubeApp.configured
+          ? { label: 'ready to connect', tone: 'info' }
+          : { label: 'app not configured', tone: 'warn' };
+
   const panels: Record<ChannelKey, { name: string; subtitle: string; status: Tone }> = {
     telegram: { name: 'Telegram', subtitle: 'Bots & group chats', status: tgStatus },
     imessage: { name: 'iMessage', subtitle: 'LoopMessage sandbox', status: imStatus },
@@ -216,6 +246,7 @@ export function ChannelsBoard({
     slack: { name: 'Slack', subtitle: 'Channel publishing', status: slStatus },
     discord: { name: 'Discord', subtitle: 'Channel publishing', status: dcStatus },
     bluesky: { name: 'Bluesky', subtitle: 'Publishing & DMs', status: bsStatus },
+    youtube: { name: 'YouTube', subtitle: 'Video publishing', status: ytStatus },
   };
 
   return (
@@ -346,6 +377,27 @@ export function ChannelsBoard({
           ]}
           onOpen={() => setOpen('bluesky')}
         />
+
+        <Tile
+          mark="YT"
+          markStyle={MARKS.youtube}
+          name="YouTube"
+          subtitle="Video publishing"
+          status={ytStatus}
+          description={
+            ytActive > 0
+              ? 'Channel connected. Upload videos from Publish.'
+              : youtube.length > 0
+                ? 'Reconnect the Google account to restore the channel.'
+                : 'Connect a Google account and bind its YouTube channel.'
+          }
+          stats={[
+            ['Channels', String(youtube.length)],
+            ['Active', String(ytActive)],
+            ['App', youtubeApp.configured ? 'configured' : 'not configured'],
+          ]}
+          onOpen={() => setOpen('youtube')}
+        />
       </div>
 
       {open ? (
@@ -407,6 +459,13 @@ export function ChannelsBoard({
                 />
               ) : null}
               {open === 'bluesky' ? <BlueskyPanel accounts={bluesky} /> : null}
+              {open === 'youtube' ? (
+                <YoutubePanel
+                  accounts={youtube}
+                  app={youtubeApp}
+                  suggestedRedirect={youtubeRedirect}
+                />
+              ) : null}
             </div>
           </div>
         </div>

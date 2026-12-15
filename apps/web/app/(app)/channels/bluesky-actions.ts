@@ -2,9 +2,12 @@
 
 import { revalidatePath } from 'next/cache';
 import {
+  enqueue,
   getAccount,
   markDisconnected,
+  QUEUE_NAMES,
   readCredential,
+  retryBlueskyAuthFailures,
   storeCredential,
   upsertAccount,
 } from '@relay/core';
@@ -44,7 +47,7 @@ export async function connectBlueskyChannel(
       { handle, appPassword, enableMessaging }
     );
 
-    await upsertAccount({
+    const account = await upsertAccount({
       profileId: session.profileId,
       tenantId: session.scope.tenantId,
       platform: 'bluesky',
@@ -59,12 +62,20 @@ export async function connectBlueskyChannel(
       credential: connected.credential,
     });
 
+    // A stale refresh token must never strand otherwise-valid content. Reviving
+    // recent auth failures here makes reconnect the only user action needed.
+    const retried = await retryBlueskyAuthFailures(account.id);
+    for (const postId of retried) {
+      await enqueue(QUEUE_NAMES.dispatchPost, postId, {}, { retry: true });
+    }
+
     revalidatePath('/channels');
+    revalidatePath('/publish');
     return {
       ok: true,
       message: `Connected ${connected.displayName ?? handle}.${
         enableMessaging ? ' DM sync is enabled.' : ' Publishing only; DMs are off.'
-      }`,
+      }${retried.length > 0 ? ` Retrying ${retried.length} recent failed post${retried.length === 1 ? '' : 's'}.` : ''}`,
     };
   } catch (error) {
     return { error: describe(error) };
