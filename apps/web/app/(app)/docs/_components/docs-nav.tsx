@@ -25,6 +25,7 @@ const GROUPS: Array<{ title: string; items: DocLink[] }> = [
       { href: '/docs/slack', label: 'Slack' },
       { href: '/docs/discord', label: 'Discord' },
       { href: '/docs/bluesky', label: 'Bluesky' },
+      { href: '/docs/line', label: 'LINE' },
     ],
   },
   {

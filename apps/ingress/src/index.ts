@@ -13,6 +13,7 @@ import {
 } from '@relay/core';
 import { handleTelegramWebhook } from './telegram-webhook';
 import { handleImessageWebhook } from './imessage-webhook';
+import { handleLineWebhook } from './line-webhook';
 
 /**
  * Ingress does exactly one thing: verify, dedupe, enqueue, acknowledge.
@@ -328,6 +329,30 @@ app.post(
       }
 
       console.log(line.trim());
+      res.status(result.status).json(result.body);
+    });
+  }
+);
+
+/**
+ * Per-connection LINE webhook.
+ *
+ * LINE signs the exact raw body with HMAC-SHA256 (x-line-signature). Parsing
+ * before verification would change the bytes and break every valid request.
+ */
+app.post(
+  '/api/webhooks/line/:connectionId',
+  express.raw({ type: '*/*', limit: '1mb' }),
+  (req, res) => {
+    const connectionId = String(req.params.connectionId ?? '');
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const signature = req.header('x-line-signature');
+
+    void handleLineWebhook(connectionId, raw, signature).then((result) => {
+      console.log(
+        `${new Date().toISOString()} [line] connection=${connectionId.slice(0, 8)} ` +
+          `status=${result.status} signature=${signature ? 'present' : 'missing'}`
+      );
       res.status(result.status).json(result.body);
     });
   }

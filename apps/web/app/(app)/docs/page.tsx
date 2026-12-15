@@ -114,14 +114,14 @@ npm run dev:worker   # queues, apply, dispatch, delivery`}</Code>
           Relay also reads <Mono>.public-url</Mono> on every use, and{' '}
           <Mono>npm run tunnel:ingress</Mono> writes the current quick-tunnel hostname there.
         </p>
-        <Code title="Two tunnels, two jobs">{`# webhooks (Telegram / iMessage) → ingress :4000
+        <Code title="Two tunnels, two jobs">{`# webhooks (Telegram / iMessage / LINE) → ingress :4000
 npm run tunnel:ingress
 
 # LinkedIn OAuth callback → web app :3000
 cloudflared tunnel --url http://localhost:3000`}</Code>
         <Callout tone="warn" title="A quick tunnel changes hostname on restart.">
-          Repaste the new URL wherever it is stored: the provider dashboard (LoopMessage, Telegram)
-          and the LinkedIn app redirect URI. Relay picks up <Mono>.public-url</Mono> automatically.
+          Repaste the new URL wherever it is stored: the provider dashboard (LoopMessage, Telegram,
+          LINE) and the LinkedIn app redirect URI. Relay picks up <Mono>.public-url</Mono> automatically.
         </Callout>
       </Section>
 
@@ -132,6 +132,9 @@ cloudflared tunnel --url http://localhost:3000`}</Code>
           </li>
           <li>
             <Link href="/docs/imessage">iMessage</Link> — LoopMessage sandbox, text only.
+          </li>
+          <li>
+            <Link href="/docs/line">LINE</Link> — Official Account Messaging API, text-only inbox.
           </li>
           <li>
             <Link href="/docs/linkedin">LinkedIn</Link> — publishing only.

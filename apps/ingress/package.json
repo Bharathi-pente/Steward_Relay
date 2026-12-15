@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@relay/adapters": "*",
     "@relay/core": "*",
     "dotenv": "^16.4.7",
     "express": "^5.1.0"

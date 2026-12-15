@@ -111,6 +111,7 @@ export {
   setAccountHealth,
   setAccountDestination,
   findAccountByPrefix,
+  findAccountByPlatformRef,
   firstTelegramDestination,
   markDisconnected,
   reconcileDirectory,
@@ -125,6 +126,13 @@ export {
   assertAccountsOwned,
   type Account,
 } from './services/accounts';
+export {
+  lineWebhookUrl,
+  resolveLineWebhookConnection,
+  markLineWebhookVerified,
+  LineWebhookError,
+  type LineWebhookConnection,
+} from './services/line';
 export {
   upsertConversation,
   upsertMessage,

@@ -12,6 +12,7 @@ import {
   type YoutubeAccountView,
   type YoutubeAppView,
 } from './youtube-panel';
+import { LinePanel, type LineAccountView } from './line-panel';
 
 /**
  * Channels board.
@@ -28,7 +29,8 @@ type ChannelKey =
   | 'slack'
   | 'discord'
   | 'bluesky'
-  | 'youtube';
+  | 'youtube'
+  | 'line';
 
 interface Tone {
   label: string;
@@ -103,6 +105,7 @@ const MARKS: Record<ChannelKey, CSSProperties> = {
   discord: { background: 'linear-gradient(135deg, #5865f2, #4752c4)' },
   bluesky: { background: 'linear-gradient(135deg, #2f9bff, #0085ff)' },
   youtube: { background: 'linear-gradient(135deg, #ff3333, #cc0000)' },
+  line: { background: 'linear-gradient(135deg, #06c755, #06a34a)' },
 };
 
 const MARK_LABEL: Record<ChannelKey, string> = {
@@ -113,6 +116,7 @@ const MARK_LABEL: Record<ChannelKey, string> = {
   discord: 'DC',
   bluesky: 'BS',
   youtube: 'YT',
+  line: 'LN',
 };
 
 export function ChannelsBoard({
@@ -132,6 +136,7 @@ export function ChannelsBoard({
   youtube,
   youtubeApp,
   youtubeRedirect,
+  line,
 }: {
   telegram: ConnectionView[];
   imessage: ImessageConnectionView[];
@@ -149,6 +154,7 @@ export function ChannelsBoard({
   youtube: YoutubeAccountView[];
   youtubeApp: YoutubeAppView;
   youtubeRedirect: string;
+  line: LineAccountView[];
 }) {
   const [open, setOpen] = useState<ChannelKey | null>(null);
 
@@ -239,6 +245,15 @@ export function ChannelsBoard({
           ? { label: 'ready to connect', tone: 'info' }
           : { label: 'app not configured', tone: 'warn' };
 
+  const lineActive = line.filter((account) => account.status === 'active').length;
+  const lineVerified = line.filter((account) => account.webhookVerifiedAt).length;
+  const lineStatus: Tone =
+    lineActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : line.length > 0
+        ? { label: 'needs reconnect', tone: 'warn' }
+        : { label: 'ready to connect', tone: 'info' };
+
   const panels: Record<ChannelKey, { name: string; subtitle: string; status: Tone }> = {
     telegram: { name: 'Telegram', subtitle: 'Bots & group chats', status: tgStatus },
     imessage: { name: 'iMessage', subtitle: 'LoopMessage sandbox', status: imStatus },
@@ -247,6 +262,7 @@ export function ChannelsBoard({
     discord: { name: 'Discord', subtitle: 'Channel publishing', status: dcStatus },
     bluesky: { name: 'Bluesky', subtitle: 'Publishing & DMs', status: bsStatus },
     youtube: { name: 'YouTube', subtitle: 'Video publishing', status: ytStatus },
+    line: { name: 'LINE', subtitle: 'Messaging API · text only', status: lineStatus },
   };
 
   return (
@@ -398,6 +414,29 @@ export function ChannelsBoard({
           ]}
           onOpen={() => setOpen('youtube')}
         />
+
+        <Tile
+          mark="LN"
+          markStyle={MARKS.line}
+          name="LINE"
+          subtitle="Messaging API · text only"
+          status={lineStatus}
+          description={
+            lineActive > 0
+              ? lineVerified > 0
+                ? 'LINE webhook verified. Text messages sync to Inbox.'
+                : 'LINE connected. Paste the webhook URL into LINE and click Verify.'
+              : line.length > 0
+                ? 'Reconnect the LINE channel to restore messaging.'
+                : 'Connect a LINE Official Account with its Channel credentials.'
+          }
+          stats={[
+            ['Connections', `${lineActive} / ${line.length}`],
+            ['Webhook', lineVerified > 0 ? 'verified' : lineActive > 0 ? 'awaiting' : '—'],
+            ['Mode', 'Text only'],
+          ]}
+          onOpen={() => setOpen('line')}
+        />
       </div>
 
       {open ? (
@@ -466,6 +505,7 @@ export function ChannelsBoard({
                   suggestedRedirect={youtubeRedirect}
                 />
               ) : null}
+              {open === 'line' ? <LinePanel accounts={line} /> : null}
             </div>
           </div>
         </div>

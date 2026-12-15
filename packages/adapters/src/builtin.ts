@@ -8,6 +8,7 @@ import { linkedinAdapter } from './linkedin/index';
 import { discordAdapter } from './discord/index';
 import { blueskyAdapter } from './bluesky/index';
 import { youtubeAdapter } from './youtube/index';
+import { lineAdapter } from './line/index';
 
 /**
  * Registration is explicit. A channel that is not listed here cannot be
@@ -22,6 +23,7 @@ const ADAPTERS: PlatformAdapter[] = [
   discordAdapter,
   blueskyAdapter,
   youtubeAdapter,
+  lineAdapter,
 ];
 
 for (const adapter of ADAPTERS) register(adapter);
@@ -35,5 +37,6 @@ export {
   discordAdapter,
   blueskyAdapter,
   youtubeAdapter,
+  lineAdapter,
 };
 export { ADAPTERS as adapters };

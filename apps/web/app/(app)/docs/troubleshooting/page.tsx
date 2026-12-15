@@ -52,6 +52,48 @@ export default function TroubleshootingDocsPage() {
         </Callout>
       </Section>
 
+      <Section title="LINE is not in the Inbox">
+        <p>
+          Open <Link href="/events">Events</Link> and check for LINE webhook rows. LINE messages only
+          enter Inbox after a signed webhook is stored and the worker applies it.
+        </p>
+        <Table
+          columns={['Symptom', 'Cause', 'Fix']}
+          rows={[
+            [
+              'Verify in LINE returns 403',
+              'Stored Channel secret does not match LINE',
+              'Copy the current Channel secret from LINE → Basic settings and reconnect LINE in Channels, then click Verify again',
+            ],
+            [
+              'Verify returns 404',
+              'Wrong webhook URL or account id',
+              'Copy the exact URL from the LINE card in Channels',
+            ],
+            [
+              'Verify returns 525 / 530',
+              'Ingress tunnel is down',
+              'Restart the cloudflared ingress tunnel and repaste the URL from the card',
+            ],
+            [
+              '“LINE is unreachable: fetch failed”',
+              'Host DNS resolves api.line.me to an unreachable IP',
+              'Set LINE_DNS_SERVERS=8.8.8.8,1.1.1.1 and restart web/worker, or fix host DNS',
+            ],
+            [
+              'Verify 200, no Inbox message',
+              'Use webhook is off, the user has not added the Official Account as a friend, or no new text was sent',
+              'Enable Use webhook in LINE, add the Official Account as a friend, and send a new text message',
+            ],
+          ]}
+        />
+        <Callout tone="warn" title="Updating the Channel secret in LINE requires reconnecting in Relay.">
+          Relay signs nothing with the Channel secret; it verifies LINE&apos;s webhook signature with
+          the stored copy. After rotating the secret in LINE, reconnect the LINE channel in Channels
+          with the new secret, then Verify again.
+        </Callout>
+      </Section>
+
       <Section title="Telegram is not receiving">
         <ul>
           <li>
@@ -120,7 +162,7 @@ export default function TroubleshootingDocsPage() {
       <Section title="A tunnel was restarted">
         <p>
           Quick-tunnel hostnames change on every restart. Relay follows <Mono>.public-url</Mono>{' '}
-          automatically, but two things do not: the provider dashboard and the LinkedIn portal.
+          automatically, but the provider dashboards and OAuth portals do not.
         </p>
         <Code>{`# restart the ingress tunnel (webhooks)
 npm run tunnel:ingress
@@ -128,8 +170,9 @@ npm run tunnel:ingress
 # restart the web tunnel (LinkedIn OAuth)
 cloudflared tunnel --url http://localhost:3000`}</Code>
         <Callout tone="warn" title="After a restart:">
-          Re-paste the new webhook URL into LoopMessage (and the header secret). Re-paste the new
-          callback into the LinkedIn portal and Relay&apos;s LinkedIn settings.
+          Re-paste the new webhook URL into LoopMessage (and the header secret), Telegram, and LINE
+          (copy the new URL from the LINE card). Re-paste the new callback into the LinkedIn portal
+          and Relay&apos;s LinkedIn settings.
         </Callout>
       </Section>
 
@@ -154,7 +197,8 @@ cloudflared tunnel --url http://localhost:3000`}</Code>
           </li>
           <li>
             Re-read the channel&apos;s values: <Link href="/docs/telegram">Telegram</Link>,{' '}
-            <Link href="/docs/imessage">iMessage</Link>, <Link href="/docs/linkedin">LinkedIn</Link>.
+            <Link href="/docs/imessage">iMessage</Link>, <Link href="/docs/line">LINE</Link>,{' '}
+            <Link href="/docs/linkedin">LinkedIn</Link>.
           </li>
         </ul>
       </Section>

@@ -52,6 +52,7 @@ export default function EnvironmentDocsPage() {
             [<Mono>WORKER_CONCURRENCY</Mono>, '5', 'worker', 'Queue consumer concurrency'],
             [<Mono>ANALYTICS_CONCURRENCY</Mono>, '5', 'worker', 'Analytics sync concurrency'],
             [<Mono>INGRESS_PORT</Mono>, '4000', 'ingress', 'Webhook listener port'],
+            [<Mono>LINE_DNS_SERVERS</Mono>, '8.8.8.8,1.1.1.1', 'web, worker', 'Optional — resolve LINE api.line.me through these DNS servers when the host resolver returns an unreachable IP'],
           ]}
         />
       </Section>
@@ -70,7 +71,7 @@ export default function EnvironmentDocsPage() {
 # written by
 npm run tunnel:ingress   # tunnels the ingress on :4000`}</Code>
         <Callout tone="warn" title="Two consumers, two tunnels.">
-          Webhooks (Telegram, iMessage) need the <b>ingress on :4000</b>. LinkedIn&apos;s OAuth
+          Webhooks (Telegram, iMessage, LINE) need the <b>ingress on :4000</b>. LinkedIn&apos;s OAuth
           callback needs the <b>web app on :3000</b>. Do not point a provider at the wrong one.
         </Callout>
       </Section>
@@ -85,8 +86,13 @@ npm run tunnel:ingress   # tunnels the ingress on :4000`}</Code>
             instead of the environment; the tenant&apos;s values win.
           </li>
           <li>
-            Channel secrets (Telegram, iMessage) are set when connecting the channel, not only in{' '}
-            <Mono>.env</Mono>.
+            Channel secrets (Telegram, iMessage, LINE) are set when connecting the channel, not only
+            in <Mono>.env</Mono>.
+          </li>
+          <li>
+            LINE API calls use <Mono>LINE_DNS_SERVERS</Mono> only when it is set; they then resolve{' '}
+            <Mono>api.line.me</Mono> through those public resolvers, while all other hosts keep the
+            system resolver.
           </li>
           <li>
             Slack and Discord apps are configured in <Link href="/channels">Channels</Link>. The

@@ -108,6 +108,7 @@ Idempotency-Key: <uuid>        # sends and posts`}</Code>
             ['POST', <Mono>{'/api/webhooks/telegram/{connectionId}'}</Mono>, 'Per-connection secret token'],
             ['POST', <Mono>{'/api/webhooks/imessage/{connectionId}'}</Mono>, 'Authorization header equals the webhook secret'],
             ['POST', <Mono>/api/webhooks/slack</Mono>, 'X-Slack-Signature'],
+            ['POST', <Mono>{'/api/webhooks/line/{connectionId}'}</Mono>, 'X-Line-Signature (HMAC-SHA256 over the raw body)'],
             ['GET / POST', <Mono>/api/webhooks/whatsapp</Mono>, 'hub.verify_token / X-Hub-Signature-256'],
           ]}
         />

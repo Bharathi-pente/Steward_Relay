@@ -6,6 +6,7 @@ import {
   listImessageConnections,
   listImessageContacts,
   listTelegramConnections,
+  lineWebhookUrl,
   publicBaseUrl,
 } from '@relay/core';
 import { requireSession } from '@/lib/session';
@@ -14,6 +15,7 @@ import type { ImessageConnectionView } from './imessage-panel';
 import type { LinkedInAccountView } from './linkedin-panel';
 import type { BlueskyAccountView } from './bluesky-panel';
 import type { YoutubeAccountView } from './youtube-panel';
+import type { LineAccountView } from './line-panel';
 import { ChannelsBoard } from './channels-board';
 
 export const dynamic = 'force-dynamic';
@@ -191,6 +193,18 @@ export default async function ChannelsPage({
       needsReconnect: account.needsReconnect,
     }));
 
+  const lineAccounts: LineAccountView[] = accounts
+    .filter((account) => account.platform === 'line')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      username: account.username,
+      status: account.status,
+      needsReconnect: account.needsReconnect,
+      webhookUrl: lineWebhookUrl(account.id),
+      webhookVerifiedAt: account.webhookVerifiedAt,
+    }));
+
   const [slackApp, discordApp, youtubeApp] = await Promise.all([
     getOAuthApp(session.scope.tenantId, 'slack'),
     getOAuthApp(session.scope.tenantId, 'discord'),
@@ -251,7 +265,8 @@ export default async function ChannelsPage({
           slackAccounts.length === 0 &&
           discordAccounts.length === 0 &&
           blueskyAccounts.length === 0 &&
-          youtubeAccounts.length === 0
+          youtubeAccounts.length === 0 &&
+          lineAccounts.length === 0
             ? 'Nothing connected yet'
             : [
                 live.length > 0
@@ -267,6 +282,7 @@ export default async function ChannelsPage({
                 discordAccounts.length > 0 ? `Discord ${discordAccounts.length}` : null,
                 blueskyAccounts.length > 0 ? `Bluesky ${blueskyAccounts.length}` : null,
                 youtubeAccounts.length > 0 ? `YouTube ${youtubeAccounts.length}` : null,
+                lineAccounts.length > 0 ? `LINE ${lineAccounts.length}` : null,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -364,6 +380,7 @@ export default async function ChannelsPage({
           redirectUri: youtubeApp?.redirectUri,
         }}
         youtubeRedirect={youtubeRedirect}
+        line={lineAccounts}
       />
     </div>
   );

@@ -287,6 +287,21 @@ async function applyOne(
           );
         });
       }
+
+      if (inbound && saved.inserted && event.platform === 'line') {
+        await emitLineInbound({
+          profileId,
+          tenantId,
+          accountId: account.id,
+          conversationId,
+          event,
+          messageId: saved.id,
+        }).catch((error: unknown) => {
+          console.error(
+            `[apply] line inbound fan-out failed: ${(error as Error).message}`
+          );
+        });
+      }
       return;
     }
 
@@ -376,6 +391,54 @@ async function emitBlueskyInbound(input: {
   const event = {
     ...base,
     eventId: `evt_bluesky_${input.accountId}_${
+      input.event.message?.ref ?? input.messageId
+    }`,
+    occurredAt: input.event.occurredAt,
+  };
+
+  await fanOut(event, input.tenantId);
+}
+
+async function emitLineInbound(input: {
+  profileId: string;
+  tenantId: string;
+  accountId: string;
+  conversationId: string;
+  event: NormalizedEvent;
+  messageId: string;
+}): Promise<void> {
+  const profile = rows<{ external_id: string }>(
+    await db.execute(sql`
+      SELECT external_id FROM profiles WHERE id = ${input.profileId} LIMIT 1
+    `)
+  )[0];
+
+  const base = buildEvent({
+    type: 'message.received',
+    tenant: {
+      profileId: input.profileId,
+      externalId: profile?.external_id ?? '',
+    },
+    channel: { platform: 'line', accountId: input.accountId },
+    thread: {
+      id: input.conversationId,
+      platform: 'line',
+      ref: input.event.conversation?.ref ?? null,
+    },
+    message: {
+      id: input.messageId,
+      externalId: input.event.message?.ref ?? null,
+      direction: 'inbound',
+      senderId: input.event.conversation?.participant?.platformUserRef ?? null,
+      text: input.event.message?.text ?? '',
+      status: 'received',
+      sentAt: input.event.occurredAt,
+    },
+  });
+
+  const event = {
+    ...base,
+    eventId: `evt_line_${input.accountId}_${
       input.event.message?.ref ?? input.messageId
     }`,
     occurredAt: input.event.occurredAt,

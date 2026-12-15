@@ -33,6 +33,7 @@ export interface Account {
   issues: string[];
   capabilities: Record<string, unknown>;
   connectedAt: string;
+  webhookVerifiedAt: string | null;
 }
 
 interface AccountRow {
@@ -51,6 +52,7 @@ interface AccountRow {
   issues: string[];
   capabilities: Record<string, unknown>;
   connected_at: string;
+  webhook_verified_at: string | null;
 }
 
 function toAccount(r: AccountRow): Account {
@@ -70,12 +72,14 @@ function toAccount(r: AccountRow): Account {
     issues: r.issues ?? [],
     capabilities: r.capabilities ?? {},
     connectedAt: r.connected_at,
+    webhookVerifiedAt: r.webhook_verified_at ?? null,
   };
 }
 
 const SELECT_COLUMNS = sql`
   id, profile_id, tenant_id, platform, platform_account_ref, display_name, username,
-  status, can_post, can_fetch, token_valid, needs_reconnect, issues, capabilities, connected_at
+  status, can_post, can_fetch, token_valid, needs_reconnect, issues, capabilities, connected_at,
+  webhook_verified_at
 `;
 
 export async function upsertAccount(input: {
@@ -163,6 +167,20 @@ export async function setAccountDestination(
  * Reconnecting reuses this row instead of creating a duplicate that would
  * collide on (platform, platform_account_ref).
  */
+export async function findAccountByPlatformRef(
+  platform: string,
+  platformAccountRef: string
+): Promise<Account | null> {
+  const result = await db.execute(sql`
+    SELECT ${SELECT_COLUMNS}
+    FROM accounts
+    WHERE platform = ${platform} AND platform_account_ref = ${platformAccountRef}
+    LIMIT 1
+  `);
+  const found = rows<AccountRow>(result)[0];
+  return found ? toAccount(found) : null;
+}
+
 export async function findAccountByPrefix(
   tenantId: string,
   profileId: string,

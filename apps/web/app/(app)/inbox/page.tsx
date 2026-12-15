@@ -6,7 +6,6 @@ import {
   listConversations,
   listMessages,
   listAccounts,
-  listTelegramConnections,
 } from '@relay/core';
 import { requireSession } from '@/lib/session';
 import { Composer } from './composer';
@@ -41,13 +40,16 @@ export default async function InboxPage({
     );
   }
 
-  const [conversations, accounts, connections] = await Promise.all([
+  const [conversations, accounts] = await Promise.all([
     listConversations(session.scope, session.profileId),
     listAccounts(session.scope, session.profileId),
-    listTelegramConnections(session.scope),
   ]);
 
-  const connected = connections.filter((row) => row.status === 'CONNECTED').length;
+  // Every connected channel has an account row, including Telegram and iMessage.
+  // Counting only Telegram connections made LINE/Slack/Bluesky look disconnected.
+  const connectedAccounts = accounts.filter((row) => row.status === 'active');
+  const connected = connectedAccounts.length;
+  const connectedPlatforms = [...new Set(connectedAccounts.map((row) => row.platform))];
 
   if (conversations.length === 0) {
     return (
@@ -57,7 +59,7 @@ export default async function InboxPage({
           <div className="card empty">
             <b>Nothing has arrived yet</b>
             {connected > 0
-              ? 'A channel is connected. Send a message to it from your phone and it will appear here.'
+              ? `Connected: ${connectedPlatforms.join(', ')}. Send a message from the app and it will appear here.`
               : 'Connect a channel first — Relay only shows conversations it has actually received.'}
             <div>
               <Link className="btn primary" href="/channels">

@@ -154,7 +154,7 @@ export default function HowRelayWorksPage() {
             {
               label: 'Inbound — platform → Relay → you',
               items: [
-                { title: 'Channels', sub: 'Telegram · Slack · Discord · iMessage', tone: 'primary' },
+                { title: 'Channels', sub: 'Telegram · Slack · Discord · iMessage · LINE', tone: 'primary' },
                 { title: 'Ingress / poll', sub: 'verify · dedupe · 2xx', tone: 'primary' },
                 { title: 'webhook_events', sub: 'Postgres + Redis queue' },
                 { title: 'Worker apply', sub: 'parse → upsert' },
@@ -259,6 +259,41 @@ export default function HowRelayWorksPage() {
             },
           ]}
           caption="iMessage is the LoopMessage sandbox: inbox only, text only, five contacts, and free-form replies inside a 24-hour window."
+        />
+
+        <SubHead>LINE</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Connect',
+              items: [
+                { title: 'LINE Developers', sub: 'channel id · secret · token', tone: 'primary' },
+                { title: 'Channels → LINE', sub: 'validate /v2/bot/info' },
+                { title: 'account + vault', sub: 'sealed secret + token' },
+                { title: 'Copy webhook URL', sub: '/api/webhooks/line/:id' },
+              ],
+            },
+            {
+              label: 'Inbound',
+              items: [
+                { title: 'LINE user', sub: 'text message', tone: 'primary' },
+                { title: 'LINE Platform', sub: 'signed webhook' },
+                { title: 'Ingress', sub: 'raw HMAC-SHA256' },
+                { title: 'webhook_events', sub: 'dedupe by event id' },
+                { title: 'Worker apply', sub: 'parse + upsert' },
+                { title: 'Inbox + event', sub: 'message.received', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Reply',
+              items: [
+                { title: 'Inbox composer', sub: 'session' },
+                { title: 'Adapter send', sub: 'LINE push API · retry key' },
+                { title: 'LINE user', sub: 'accepted, not read', tone: 'ok' },
+              ],
+            },
+          ]}
+          caption="LINE is messaging-only: direct text messages arrive over a signed webhook and replies use the push API. It has no Publish target in this version."
         />
 
         <SubHead>Slack</SubHead>

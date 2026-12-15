@@ -19,7 +19,8 @@ export type PlatformKey =
   | 'linkedin'
   | 'discord'
   | 'bluesky'
-  | 'youtube';
+  | 'youtube'
+  | 'line';
 
 export interface AdapterCapabilities {
   publish: boolean;
