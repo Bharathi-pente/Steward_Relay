@@ -41,12 +41,188 @@ const CHUNK_BYTES = Math.max(
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const TITLE_LIMIT = 100;
 const DESCRIPTION_LIMIT = 5000;
+const TAG_CHAR_LIMIT = 500;
 const PRIVACY = new Set(['private', 'unlisted', 'public']);
+const PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 const DEFAULT_SCOPES = [
   'https://www.googleapis.com/auth/youtube.readonly',
   'https://www.googleapis.com/auth/youtube.upload',
+  'https://www.googleapis.com/auth/youtube.force-ssl',
 ];
+
+export function normalizeYouTubeTags(value: unknown): string[] {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[,\n]/)
+      : [];
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const entry of raw) {
+    const tag = String(entry).trim().replace(/^#+/, '').trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(tag);
+  }
+  return tags;
+}
+
+export function youtubeTagsLength(tags: string[]): number {
+  return tags.reduce((sum, tag) => sum + tag.length, 0);
+}
+
+function hasPlaylistScope(scope: string): boolean {
+  if (!scope) return true;
+  const scopes = new Set(scope.split(/\s+/).filter(Boolean));
+  return (
+    scopes.has('https://www.googleapis.com/auth/youtube') ||
+    scopes.has('https://www.googleapis.com/auth/youtube.force-ssl') ||
+    scopes.has('https://www.googleapis.com/auth/youtubepartner')
+  );
+}
+
+interface PlaylistRequest {
+  mode: 'none' | 'new' | 'existing';
+  playlistId?: string;
+  title?: string;
+  privacyStatus?: string;
+}
+
+function playlistRequest(options: Record<string, unknown> | undefined): PlaylistRequest {
+  const rawMode = String(options?.playlistMode ?? 'none');
+  const mode = rawMode === 'new' || rawMode === 'existing' ? rawMode : 'none';
+  return {
+    mode,
+    playlistId: String(options?.playlistId ?? '').trim() || undefined,
+    title: String(options?.playlistTitle ?? '').trim() || undefined,
+    privacyStatus: String(options?.playlistPrivacyStatus ?? 'private'),
+  };
+}
+
+async function youtubeApi<T>(
+  token: string,
+  method: string,
+  path: string,
+  body?: unknown
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new ProviderUnavailable(`YouTube is unreachable: ${(error as Error).message}`);
+  }
+  const payload = (await response.json().catch(() => ({}))) as T & {
+    error?: { message?: string; code?: number };
+  };
+  if (response.status === 401) {
+    throw new AuthExpired('YouTube rejected the access token. Reconnect the channel.');
+  }
+  if (response.status === 403) {
+    throw new PlatformLimitation(
+      `YouTube refused the playlist operation: ${payload.error?.message ?? 'permission denied'}. Reconnect and grant the playlist scope.`
+    );
+  }
+  if (!response.ok || payload.error) {
+    throw new ProviderUnavailable(
+      `YouTube playlist request failed (${response.status}): ${payload.error?.message ?? 'unknown error'}`
+    );
+  }
+  return payload as T;
+}
+
+async function createYoutubePlaylist(
+  token: string,
+  title: string,
+  privacyStatus: string
+): Promise<string> {
+  const created = await youtubeApi<{ id?: string }>(
+    token,
+    'POST',
+    '/playlists?part=snippet,status',
+    {
+      snippet: { title },
+      status: { privacyStatus },
+    }
+  );
+  if (!created.id) {
+    throw new ProviderUnavailable('YouTube created the playlist but returned no id.');
+  }
+  return created.id;
+}
+
+async function insertYoutubePlaylistItem(
+  token: string,
+  playlistId: string,
+  videoId: string
+): Promise<void> {
+  await youtubeApi<{ id?: string }>(token, 'POST', '/playlistItems?part=snippet', {
+    snippet: {
+      playlistId,
+      resourceId: { kind: 'youtube#video', videoId },
+    },
+  });
+}
+
+async function setYoutubeThumbnail(
+  token: string,
+  videoId: string,
+  bytes: Buffer,
+  contentType: string
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${UPLOAD_BASE}/thumbnails/set?videoId=${encodeURIComponent(videoId)}&uploadType=media`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': contentType,
+        },
+        body: new Uint8Array(bytes),
+        redirect: 'error',
+        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+      }
+    );
+  } catch (error) {
+    throw new ProviderUnavailable(`YouTube thumbnail upload failed: ${(error as Error).message}`);
+  }
+  if (response.status === 401) {
+    throw new AuthExpired('YouTube rejected the access token for the thumbnail upload.');
+  }
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => '')).slice(0, 240);
+    throw new PlatformLimitation(`YouTube refused the thumbnail (${response.status}). ${detail}`.trim());
+  }
+}
+
+function normalizeLocalizations(
+  value: unknown
+): Record<string, { title: string; description: string }> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, { title: string; description: string }> = {};
+  for (const [language, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(language)) continue;
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as { title?: unknown; description?: unknown };
+    const title = String(record.title ?? '').trim().slice(0, TITLE_LIMIT);
+    const description = String(record.description ?? '').trim().slice(0, DESCRIPTION_LIMIT);
+    if (title || description) out[language] = { title, description };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 interface YoutubeApp {
   clientId: string;
@@ -334,6 +510,9 @@ export const youtubeAdapter: PlatformAdapter = {
         const canUpload = scope ? scope.includes('youtube.upload') : true;
         const issues: string[] = [];
         if (!canUpload) issues.push('Reconnect and grant the YouTube upload scope.');
+        if (scope && !hasPlaylistScope(scope)) {
+          issues.push('Reconnect and grant the playlist scope (youtube.force-ssl) to create or add playlists.');
+        }
         if (!cred.refreshToken) issues.push('No refresh token; reconnect before background uploads.');
 
         return {
@@ -380,6 +559,53 @@ export const youtubeAdapter: PlatformAdapter = {
       if (!PRIVACY.has(privacy)) {
         issues.push({ field: 'privacyStatus', message: 'Privacy must be private, unlisted or public.' });
       }
+      if (!/^\d+$/.test(String(target.options?.categoryId ?? '28'))) {
+        issues.push({ field: 'categoryId', message: 'YouTube category must be a numeric id.' });
+      }
+      if (youtubeTagsLength(normalizeYouTubeTags(target.options?.tags)) > TAG_CHAR_LIMIT) {
+        issues.push({
+          field: 'tags',
+          message: `YouTube tags are limited to ${TAG_CHAR_LIMIT} characters in total.`,
+        });
+      }
+      const playlist = playlistRequest(target.options);
+      if (playlist.mode === 'new' && !playlist.title) {
+        issues.push({ field: 'playlistTitle', message: 'A new playlist needs a title.' });
+      }
+      if (playlist.title && playlist.title.length > 150) {
+        issues.push({ field: 'playlistTitle', message: 'Playlist titles are limited to 150 characters.' });
+      }
+      if (playlist.mode === 'new' && !PRIVACY.has(playlist.privacyStatus ?? 'private')) {
+        issues.push({ field: 'playlistPrivacyStatus', message: 'Playlist privacy must be private, unlisted or public.' });
+      }
+      if (
+        playlist.mode === 'existing' &&
+        (!playlist.playlistId || !PLAYLIST_ID_RE.test(playlist.playlistId))
+      ) {
+        issues.push({ field: 'playlistId', message: 'Enter a valid YouTube playlist ID.' });
+      }
+      if (!['youtube', 'creativeCommon'].includes(String(target.options?.license ?? 'youtube'))) {
+        issues.push({ field: 'license', message: 'License must be youtube or creativeCommon.' });
+      }
+      const publishAt = String(target.options?.publishAt ?? '').trim();
+      if (publishAt) {
+        if (Number.isNaN(new Date(publishAt).getTime())) {
+          issues.push({ field: 'publishAt', message: 'Enter a valid scheduled publish time.' });
+        } else if (privacy !== 'private') {
+          issues.push({
+            field: 'privacyStatus',
+            message: 'Scheduled videos must use private privacy until the publish time.',
+          });
+        }
+      }
+      const defaultLanguage = String(target.options?.defaultLanguage ?? '').trim();
+      const localizations = normalizeLocalizations(target.options?.localizations);
+      if (localizations && !defaultLanguage) {
+        issues.push({
+          field: 'defaultLanguage',
+          message: 'Set a default language when adding localized metadata.',
+        });
+      }
       return issues;
     },
 
@@ -393,6 +619,26 @@ export const youtubeAdapter: PlatformAdapter = {
       const privacyStatus = String(target.options?.privacyStatus ?? 'private');
       const categoryId = String(target.options?.categoryId ?? '28');
       const madeForKids = Boolean(target.options?.selfDeclaredMadeForKids);
+      const tags = normalizeYouTubeTags(target.options?.tags);
+      const playlist = playlistRequest(target.options);
+      const paidPromotion = Boolean(target.options?.paidPromotion);
+      const containsSyntheticMedia = Boolean(target.options?.containsSyntheticMedia);
+      const license = String(target.options?.license ?? 'youtube');
+      const embeddable =
+        target.options?.embeddable === undefined ? true : Boolean(target.options.embeddable);
+      const publicStatsViewable =
+        target.options?.publicStatsViewable === undefined
+          ? true
+          : Boolean(target.options.publicStatsViewable);
+      const defaultLanguage = String(target.options?.defaultLanguage ?? '').trim();
+      const defaultAudioLanguage = String(target.options?.defaultAudioLanguage ?? '').trim();
+      const localizations = normalizeLocalizations(target.options?.localizations);
+      const rawPublishAt = String(target.options?.publishAt ?? '').trim();
+      const thumbnail = (media ?? []).find(
+        (item) =>
+          Boolean(item.bytes && item.bytes.length > 0) &&
+          (item.contentType ?? '').toLowerCase().startsWith('image/')
+      );
       const video = (media ?? []).find(
         (item) =>
           Boolean(item.bytes && item.bytes.length > 0) &&
@@ -433,6 +679,86 @@ export const youtubeAdapter: PlatformAdapter = {
           },
         };
       }
+      if (!/^\d+$/.test(categoryId)) {
+        return {
+          status: 'pending',
+          error: { code: 'validation_failed', message: 'YouTube category must be a numeric id.' },
+        };
+      }
+      if (youtubeTagsLength(tags) > TAG_CHAR_LIMIT) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'validation_failed',
+            message: `YouTube tags are limited to ${TAG_CHAR_LIMIT} characters in total.`,
+          },
+        };
+      }
+      if (playlist.mode === 'new' && !playlist.title) {
+        return {
+          status: 'pending',
+          error: { code: 'validation_failed', message: 'A new playlist needs a title.' },
+        };
+      }
+      if (playlist.title && playlist.title.length > 150) {
+        return {
+          status: 'pending',
+          error: { code: 'validation_failed', message: 'Playlist titles are limited to 150 characters.' },
+        };
+      }
+      if (playlist.mode === 'new' && !PRIVACY.has(playlist.privacyStatus ?? 'private')) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'validation_failed',
+            message: 'Playlist privacy must be private, unlisted or public.',
+          },
+        };
+      }
+      if (
+        playlist.mode === 'existing' &&
+        (!playlist.playlistId || !PLAYLIST_ID_RE.test(playlist.playlistId))
+      ) {
+        return {
+          status: 'pending',
+          error: { code: 'validation_failed', message: 'Enter a valid YouTube playlist ID.' },
+        };
+      }
+      if (!['youtube', 'creativeCommon'].includes(license)) {
+        return {
+          status: 'pending',
+          error: { code: 'validation_failed', message: 'License must be youtube or creativeCommon.' },
+        };
+      }
+      let publishAt: string | undefined;
+      if (rawPublishAt) {
+        const parsed = new Date(rawPublishAt);
+        if (Number.isNaN(parsed.getTime())) {
+          return {
+            status: 'pending',
+            error: { code: 'validation_failed', message: 'Enter a valid scheduled publish time.' },
+          };
+        }
+        if (privacyStatus !== 'private') {
+          return {
+            status: 'pending',
+            error: {
+              code: 'validation_failed',
+              message: 'Scheduled videos must use private privacy until the publish time.',
+            },
+          };
+        }
+        publishAt = parsed.toISOString();
+      }
+      if (localizations && !defaultLanguage) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'validation_failed',
+            message: 'Set a default language when adding localized metadata.',
+          },
+        };
+      }
       if (!bytes || bytes.length === 0) {
         return {
           status: 'pending',
@@ -459,6 +785,16 @@ export const youtubeAdapter: PlatformAdapter = {
           },
         };
       }
+      if (playlist.mode !== 'none' && !hasPlaylistScope(scope)) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'platform_limitation',
+            message:
+              'Reconnect the YouTube channel and grant the playlist permission (youtube.force-ssl), then upload again.',
+          },
+        };
+      }
 
       const contentType = (video?.contentType ?? 'video/mp4').toLowerCase();
 
@@ -475,8 +811,27 @@ export const youtubeAdapter: PlatformAdapter = {
             'x-upload-content-length': String(bytes.length),
           },
           body: JSON.stringify({
-            snippet: { title, description, categoryId },
-            status: { privacyStatus, selfDeclaredMadeForKids: madeForKids },
+            snippet: {
+              title,
+              description,
+              categoryId,
+              ...(tags.length > 0 ? { tags } : {}),
+              ...(defaultLanguage ? { defaultLanguage } : {}),
+              ...(defaultAudioLanguage ? { defaultAudioLanguage } : {}),
+              ...(localizations ? { localizations } : {}),
+            },
+            status: {
+              privacyStatus,
+              selfDeclaredMadeForKids: madeForKids,
+              license,
+              embeddable,
+              publicStatsViewable,
+              ...(containsSyntheticMedia ? { containsSyntheticMedia: true } : {}),
+              ...(publishAt ? { publishAt } : {}),
+            },
+            ...(paidPromotion
+              ? { paidProductPlacementDetails: { hasPaidProductPlacement: true } }
+              : {}),
           }),
           redirect: 'error',
           signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
@@ -615,10 +970,51 @@ export const youtubeAdapter: PlatformAdapter = {
           };
         }
 
+        // The video is already uploaded and public/private as requested. A
+        // thumbnail/playlist failure must not mark the upload failed or trigger
+        // a duplicate re-upload.
+        const postUploadFailures: string[] = [];
+        if (thumbnail?.bytes && thumbnail.contentType) {
+          try {
+            await setYoutubeThumbnail(
+              cred.token,
+              payload.id,
+              thumbnail.bytes,
+              thumbnail.contentType
+            );
+          } catch (error) {
+            postUploadFailures.push(`thumbnail: ${(error as Error).message}`);
+          }
+        }
+
+        if (playlist.mode !== 'none') {
+          try {
+            const playlistId =
+              playlist.mode === 'new'
+                ? await createYoutubePlaylist(
+                    cred.token,
+                    playlist.title ?? title,
+                    playlist.privacyStatus ?? 'private'
+                  )
+                : playlist.playlistId!;
+            await insertYoutubePlaylistItem(cred.token, playlistId, payload.id);
+          } catch (error) {
+            postUploadFailures.push(`playlist: ${(error as Error).message}`);
+          }
+        }
+
         return {
           status: 'published',
           platformPostRef: payload.id,
           platformUrl: `https://youtu.be/${payload.id}`,
+          ...(postUploadFailures.length > 0
+            ? {
+                error: {
+                  code: 'post_upload_failed',
+                  message: `Video uploaded, but: ${postUploadFailures.join('; ')}`,
+                },
+              }
+            : {}),
         };
       }
 

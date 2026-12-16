@@ -4,12 +4,14 @@ import { revalidatePath } from 'next/cache';
 import {
   assertConversationSendable,
   clearUnread,
+  createWhatsAppOutboundMessage,
   findOutgoingByBody,
   getConversation,
   insertOutboundPlaceholder,
   readCredential,
   recordUsage,
   settleOutbound,
+  whatsappConfigured,
 } from '@relay/core';
 import { resolve } from '@relay/adapters';
 import { requireSession } from '@/lib/session';
@@ -49,8 +51,6 @@ export async function sendReply(
   formData: FormData
 ): Promise<SendResult> {
   const text = String(formData.get('text') ?? '').trim();
-  if (!text) return { ok: false, message: 'Message text is required.' };
-
   const session = await requireSession();
 
   try {
@@ -61,6 +61,49 @@ export async function sendReply(
 
     // One idempotency key per logical reply.
     const key = `ui_${conversationId}_${Date.now()}`;
+
+    if (conversation.platform === 'whatsapp') {
+      if (!whatsappConfigured()) {
+        return {
+          ok: false,
+          message: 'WhatsApp is not configured. Add the Meta app configuration first.',
+        };
+      }
+      const selectedTemplate = String(formData.get('template') ?? '');
+      const [selectedName = '', selectedLanguage = ''] = selectedTemplate.split('|');
+      const templateName = String(formData.get('templateName') ?? selectedName).trim();
+      const templateLanguage = String(formData.get('templateLanguage') ?? selectedLanguage).trim();
+      if (!text && !templateName) {
+        return { ok: false, message: 'Message text is required.' };
+      }
+      try {
+        const created = await createWhatsAppOutboundMessage({
+          scope: session.scope,
+          accountId: conversation.accountId,
+          conversationId,
+          payload: templateName
+            ? {
+                type: 'template',
+                template: { name: templateName, language: templateLanguage },
+              }
+            : { type: 'text', text },
+          idempotencyKey: key,
+        });
+        revalidatePath('/inbox');
+        return {
+          ok: true,
+          status: created.status,
+          message: 'Queued for WhatsApp. Delivery updates arrive as webhook events.',
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : 'Send failed.',
+        };
+      }
+    }
+
+    if (!text) return { ok: false, message: 'Message text is required.' };
 
     const placeholderId = await insertOutboundPlaceholder({
       conversationId,

@@ -19,8 +19,11 @@ import { NotFoundError } from './profiles';
 
 const TEMP_TTL_DAYS = 7;
 
-/** LinkedIn accepts JPEG, PNG and GIF images up to 8 MB. */
-export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/**
+ * Global image upload cap. Platforms enforce tighter limits in their adapters
+ * (LinkedIn 8 MB, Bluesky 2 MB, Telegram/Discord 10 MB, Slack 20 MB).
+ */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const IMAGE_CONTENT_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
 
 /**
@@ -29,6 +32,10 @@ const IMAGE_CONTENT_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
  */
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const VIDEO_CONTENT_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
+
+/** LinkedIn PDF document carousel: 50 MB POC cap (LinkedIn allows up to 100 MB / 300 pages). */
+export const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
+const DOCUMENT_CONTENT_TYPES = new Set(['application/pdf']);
 
 export interface MediaAsset {
   id: string;
@@ -56,6 +63,10 @@ export function isSupportedImage(contentType: string): boolean {
 
 export function isSupportedVideo(contentType: string): boolean {
   return VIDEO_CONTENT_TYPES.has(contentType.toLowerCase());
+}
+
+export function isSupportedDocument(contentType: string): boolean {
+  return DOCUMENT_CONTENT_TYPES.has(contentType.toLowerCase());
 }
 
 export function kindFromContentType(contentType: string): MediaAsset['kind'] {
@@ -114,7 +125,7 @@ export async function storeUpload(input: {
     throw invalid('The file is empty.');
   }
   if (input.bytes.length > MAX_IMAGE_BYTES) {
-    throw invalid('Images must be 8 MB or smaller.');
+    throw invalid('Images must be 20 MB or smaller.');
   }
 
   const asset = await recordUpload({
@@ -180,6 +191,48 @@ export async function storeVideoUpload(input: {
   const storageKey = `db:${asset.id}`;
   const publicUrl = `/api/media/${asset.id}`;
 
+  await db.execute(sql`
+    INSERT INTO media_blobs (asset_id, data) VALUES (${asset.id}, ${input.bytes})
+    ON CONFLICT (asset_id) DO UPDATE SET data = EXCLUDED.data
+  `);
+  await db.execute(sql`
+    UPDATE media_assets SET storage_key = ${storageKey}, public_url = ${publicUrl}
+    WHERE id = ${asset.id}
+  `);
+
+  return { ...asset, storageKey, publicUrl };
+}
+
+/** Store a LinkedIn PDF document carousel in the same media storage. */
+export async function storeDocumentUpload(input: {
+  tenantId: string;
+  profileId?: string | null;
+  filename: string;
+  contentType: string;
+  bytes: Buffer;
+}): Promise<MediaAsset> {
+  const contentType = input.contentType.toLowerCase();
+  if (!DOCUMENT_CONTENT_TYPES.has(contentType)) {
+    throw invalid('Only PDF documents are supported for LinkedIn carousels.');
+  }
+  if (input.bytes.length === 0) throw invalid('The PDF is empty.');
+  if (input.bytes.length > MAX_DOCUMENT_BYTES) {
+    throw invalid('PDF carousels must be 50 MB or smaller for this POC.');
+  }
+
+  const asset = await recordUpload({
+    tenantId: input.tenantId,
+    profileId: input.profileId ?? null,
+    filename: input.filename,
+    contentType,
+    bytes: input.bytes.length,
+    checksum: checksum(input.bytes),
+    storageKey: 'db:pending',
+    publicUrl: '',
+  });
+
+  const storageKey = `db:${asset.id}`;
+  const publicUrl = `/api/media/${asset.id}`;
   await db.execute(sql`
     INSERT INTO media_blobs (asset_id, data) VALUES (${asset.id}, ${input.bytes})
     ON CONFLICT (asset_id) DO UPDATE SET data = EXCLUDED.data

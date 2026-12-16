@@ -49,6 +49,12 @@ const schema = z.object({
 
   TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
   SLACK_SIGNING_SECRET: z.string().optional(),
+  WHATSAPP_ENABLED: z.enum(['true', 'false']).optional(),
+  WHATSAPP_APP_ID: z.string().optional(),
+  WHATSAPP_GRAPH_API_VERSION: z
+    .string()
+    .regex(/^v\d+\.\d+$/, 'WHATSAPP_GRAPH_API_VERSION must look like v27.0')
+    .optional(),
   WHATSAPP_APP_SECRET: z.string().optional(),
   WHATSAPP_VERIFY_TOKEN: z.string().optional(),
 
@@ -69,6 +75,17 @@ const schema = z.object({
   DISCORD_CLIENT_SECRET: z.string().optional(),
   DISCORD_BOT_TOKEN: z.string().optional(),
   DISCORD_REDIRECT_URI: z.string().url().optional(),
+
+  /** Blogger/Google OAuth application. Optional: Relay runs without it. */
+  BLOGGER_CLIENT_ID: z.string().optional(),
+  BLOGGER_CLIENT_SECRET: z.string().optional(),
+  BLOGGER_REDIRECT_URI: z.string().url().optional(),
+  BLOGGER_SCOPES: z.string().optional(),
+
+  /** Mastodon connector. Apps are registered per instance; only the relay callback is env. */
+  MASTODON_REDIRECT_URI: z.string().url().optional(),
+  MASTODON_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
+  MASTODON_SYNC_INTERVAL_SECONDS: z.coerce.number().int().nonnegative().optional(),
 
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
   ANALYTICS_CONCURRENCY: z.coerce.number().int().positive().default(5),

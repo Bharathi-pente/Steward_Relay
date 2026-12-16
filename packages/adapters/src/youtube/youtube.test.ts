@@ -138,6 +138,7 @@ describe('YouTube resumable upload', () => {
           privacyStatus: 'private',
           categoryId: '28',
           selfDeclaredMadeForKids: false,
+          tags: ['relay', '#API', 'relay'],
         },
       },
       [
@@ -167,6 +168,210 @@ describe('YouTube resumable upload', () => {
     expect(
       (calls[1]!.init?.headers as Record<string, string>)['content-range']
     ).toBe('bytes 0-1023/1024');
+    expect(JSON.parse(String(calls[0]!.init?.body)).snippet.tags).toEqual(['relay', 'API']);
+  });
+
+  it('creates a playlist and inserts the uploaded video', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        if (url.includes('/upload/youtube/v3/videos')) {
+          return new Response('', {
+            status: 200,
+            headers: { location: 'https://upload.googleapis.com/session-2' },
+          });
+        }
+        if (url.includes('upload.googleapis.com/session-2')) {
+          return json({ id: 'video-2' });
+        }
+        if (url.includes('/youtube/v3/playlists')) {
+          return json({ id: 'PL1234567890' });
+        }
+        if (url.includes('/youtube/v3/playlistItems')) {
+          return json({ id: 'PLI-1' });
+        }
+        return json({}, 404);
+      })
+    );
+
+    const result = await youtubeAdapter.publish!.execute(
+      {
+        postId: 'post-1',
+        accountId: 'account-1',
+        platform: 'youtube',
+        content: 'A playlist test video',
+        options: {
+          title: 'Playlist test',
+          privacyStatus: 'private',
+          categoryId: '28',
+          playlistMode: 'new',
+          playlistTitle: 'Relay Tutorials',
+          playlistPrivacyStatus: 'private',
+        },
+      },
+      [
+        {
+          url: '',
+          contentType: 'video/mp4',
+          bytes: Buffer.alloc(128, 1),
+        },
+      ],
+      {
+        token: 'access-1',
+        accountRef: 'UC123',
+        extra: {
+          scope:
+            'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl',
+        },
+      }
+    );
+
+    expect(result).toMatchObject({
+      status: 'published',
+      platformPostRef: 'video-2',
+    });
+    expect(result.error).toBeUndefined();
+    expect(calls.map((call) => call.url)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('/youtube/v3/playlists?part=snippet,status'),
+        expect.stringContaining('/youtube/v3/playlistItems?part=snippet'),
+      ])
+    );
+    const playlistCreate = calls.find((call) => call.url.includes('/youtube/v3/playlists'));
+    expect(JSON.parse(String(playlistCreate!.init?.body))).toMatchObject({
+      snippet: { title: 'Relay Tutorials' },
+      status: { privacyStatus: 'private' },
+    });
+    const itemInsert = calls.find((call) => call.url.includes('/youtube/v3/playlistItems'));
+    expect(JSON.parse(String(itemInsert!.init?.body))).toMatchObject({
+      snippet: {
+        playlistId: 'PL1234567890',
+        resourceId: { kind: 'youtube#video', videoId: 'video-2' },
+      },
+    });
+  });
+
+  it('blocks playlist upload before upload when the playlist scope is missing', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await youtubeAdapter.publish!.execute(
+      {
+        postId: 'post-1',
+        accountId: 'account-1',
+        platform: 'youtube',
+        options: {
+          title: 'Playlist test',
+          playlistMode: 'new',
+          playlistTitle: 'Relay Tutorials',
+        },
+      },
+      [{ url: '', contentType: 'video/mp4', bytes: Buffer.alloc(128, 1) }],
+      {
+        token: 'access-1',
+        accountRef: 'UC123',
+        extra: {
+          scope:
+            'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload',
+        },
+      }
+    );
+    expect(result.status).toBe('pending');
+    expect(result.error?.code).toBe('platform_limitation');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends paid promotion, synthetic disclosure, schedule and advanced metadata, and sets a thumbnail', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        if (url.includes('/upload/youtube/v3/videos')) {
+          return new Response('', {
+            status: 200,
+            headers: { location: 'https://upload.googleapis.com/session-3' },
+          });
+        }
+        if (url.includes('upload.googleapis.com/session-3')) {
+          return json({ id: 'video-3' });
+        }
+        if (url.includes('/upload/youtube/v3/thumbnails/set')) {
+          return json({ items: [] });
+        }
+        return json({}, 404);
+      })
+    );
+
+    const result = await youtubeAdapter.publish!.execute(
+      {
+        postId: 'post-3',
+        accountId: 'account-1',
+        platform: 'youtube',
+        content: 'Advanced metadata test',
+        options: {
+          title: 'Advanced test',
+          privacyStatus: 'private',
+          categoryId: '28',
+          paidPromotion: true,
+          containsSyntheticMedia: true,
+          publishAt: '2030-01-01T00:00:00.000Z',
+          license: 'creativeCommon',
+          embeddable: false,
+          publicStatsViewable: false,
+          defaultLanguage: 'en',
+          defaultAudioLanguage: 'en',
+          localizations: { hi: { title: 'परीक्षण', description: 'विवरण' } },
+        },
+      },
+      [
+        { url: '', contentType: 'video/mp4', bytes: Buffer.alloc(128, 1) },
+        { url: '', contentType: 'image/png', bytes: Buffer.alloc(32, 2) },
+      ],
+      {
+        token: 'access-1',
+        accountRef: 'UC123',
+        extra: {
+          scope:
+            'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl',
+        },
+      }
+    );
+
+    expect(result).toMatchObject({ status: 'published', platformPostRef: 'video-3' });
+    expect(result.error).toBeUndefined();
+    const initBody = JSON.parse(String(calls[0]!.init?.body));
+    expect(initBody.paidProductPlacementDetails).toEqual({ hasPaidProductPlacement: true });
+    expect(initBody.status).toMatchObject({
+      privacyStatus: 'private',
+      containsSyntheticMedia: true,
+      publishAt: '2030-01-01T00:00:00.000Z',
+      license: 'creativeCommon',
+      embeddable: false,
+      publicStatsViewable: false,
+    });
+    expect(initBody.snippet).toMatchObject({
+      defaultLanguage: 'en',
+      defaultAudioLanguage: 'en',
+      localizations: { hi: { title: 'परीक्षण', description: 'विवरण' } },
+    });
+    expect(calls.some((call) => call.url.includes('/upload/youtube/v3/thumbnails/set'))).toBe(true);
+  });
+
+  it('rejects tags over the 500-character total', async () => {
+    const issues = await youtubeAdapter.publish!.validate(
+      { content: '' },
+      {
+        postId: 'p',
+        accountId: 'a',
+        platform: 'youtube',
+        options: { title: 'Test', tags: ['x'.repeat(501)] },
+      }
+    );
+    expect(issues.some((issue) => issue.field === 'tags')).toBe(true);
   });
 
   it('refuses a missing title before touching the provider', async () => {

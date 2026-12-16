@@ -1,8 +1,12 @@
-import { listAccounts, listPosts } from '@relay/core';
+import Link from 'next/link';
+import { listAccounts, listPosts, type PostView } from '@relay/core';
 import { capabilityMatrix, resolve } from '@relay/adapters';
 import { requireSession } from '@/lib/session';
 import { PublishForm } from './publish-form';
+import { PublishTabs } from './publish-tabs';
 import { YoutubePostCard } from './youtube-post';
+import { BloggerPostCard } from './blogger-post';
+import { MastodonPostCard } from './mastodon-post';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +18,10 @@ const PLATFORM_LABELS: Record<string, string> = {
   bluesky: 'Bluesky',
   whatsapp: 'WhatsApp',
   imessage: 'iMessage',
+  youtube: 'YouTube',
+  blogger: 'Blogger',
+  mastodon: 'Mastodon',
+  line: 'LINE',
 };
 
 function platformLabel(platform: string): string {
@@ -44,6 +52,65 @@ function formatWhen(post: { publishedAt: string | null; scheduledFor: string | n
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+function RecentPosts({ posts, title }: { posts: PostView[]; title: string }) {
+  return (
+    <section className="pub-recent" aria-label={title}>
+      <div className="pub-recent-head">
+        <h3>{title}</h3>
+        <span className="chip neutral">{posts.length}</span>
+      </div>
+
+      {posts.length === 0 ? (
+        <div className="pub-recent-list">
+          <div className="pub-empty">
+            <b>No {title} yet</b>
+            Posts created from this tab will appear here with a result for every channel.
+          </div>
+        </div>
+      ) : (
+        <div className="pub-recent-list">
+          {posts.map((post) => (
+            <article key={post.id} className="pub-post">
+              {post.media?.[0]?.url && post.media[0].kind !== 'video' ? (
+                <img className="pub-post-thumb" src={post.media[0].url} alt="" />
+              ) : (
+                <span className="pub-post-thumb" aria-hidden="true">
+                  {post.media?.[0]?.kind === 'video' ? 'VID' : 'Aa'}
+                </span>
+              )}
+
+              <div className="pub-post-body">
+                <p className="pub-post-text">
+                  {post.content?.trim() ||
+                    (post.media?.[0]?.kind === 'video' ? 'Video post' : 'Image post')}
+                </p>
+                <div className="pub-legs">
+                  {post.targets.map((target) => (
+                    <span
+                      key={target.accountId}
+                      className={`pub-leg ${legTone(target.status)}`}
+                      title={target.errorMessage ?? undefined}
+                    >
+                      <span className="dot" aria-hidden="true" />
+                      {platformLabel(target.platform)} · {target.status}
+                      {target.processingStatus ? ` · ${target.processingStatus}` : ''}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pub-post-side">
+                <span className={`chip ${postTone(post.status)}`}>{post.status}</span>
+                <span className="pub-post-time">{formatWhen(post)}</span>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default async function PublishPage() {
   const session = await requireSession();
 
@@ -54,25 +121,21 @@ export default async function PublishPage() {
       ])
     : [[], []];
 
-  // A channel is only offered as a post target if its adapter can publish.
-  // Messaging-only channels (Telegram, iMessage) belong in the Inbox, and
-  // listing them here would create a leg that can never succeed.
+  // Only channels that advertise publishing AND implement it.
   const matrix = capabilityMatrix();
-  // Only channels that advertise publishing AND implement it. This keeps the
-  // composer honest and automatically picks up any future publisher.
   const publishable = accounts.filter(
     (account) =>
       matrix[account.platform]?.publish === true &&
       Boolean(resolve(account.platform).publish) &&
-      // YouTube needs a dedicated video composer, not the text fan-out form.
-      account.platform !== 'youtube'
+      // YouTube, Blogger and Mastodon need their own composer tabs.
+      account.platform !== 'youtube' &&
+      account.platform !== 'blogger' &&
+      account.platform !== 'mastodon'
   );
   const messagingOnly = accounts.filter(
     (account) => matrix[account.platform]?.publish !== true
   );
 
-  // LinkedIn is the only target with an audience and a hard character limit.
-  // The composer uses this list to surface those controls contextually.
   const linkedinIds = accounts
     .filter((account) => account.platform === 'linkedin')
     .map((account) => account.id);
@@ -85,84 +148,177 @@ export default async function PublishPage() {
       disabled: account.status !== 'active',
     }));
 
+  const bloggerAccounts = accounts
+    .filter((account) => account.platform === 'blogger')
+    .map((account) => ({
+      id: account.id,
+      label: account.displayName ?? account.username ?? `Blog ${account.platformAccountRef}`,
+      disabled: account.status !== 'active' || account.platformAccountRef.startsWith('google:'),
+      blogUrl: account.username,
+    }));
+  const bloggerIds = new Set(bloggerAccounts.map((account) => account.id));
+
+  const mastodonAccounts = accounts
+    .filter((account) => account.platform === 'mastodon')
+    .map((account) => {
+      const caps = account.capabilities as {
+        mastodon?: { maxCharacters?: number; maxMediaAttachments?: number };
+        media?: { maxItems?: number };
+      };
+      return {
+        id: account.id,
+        label: account.displayName ?? account.username ?? 'Mastodon account',
+        disabled: account.status !== 'active',
+        maxCharacters: Number(caps.mastodon?.maxCharacters ?? 500) || 500,
+        maxMediaAttachments:
+          Number(caps.mastodon?.maxMediaAttachments ?? caps.media?.maxItems ?? 4) || 4,
+      };
+    });
+  const mastodonIds = new Set(mastodonAccounts.map((account) => account.id));
+
+  const linkedinPosts = posts.filter((post) =>
+    post.targets.some((target) => target.platform === 'linkedin')
+  );
+  const youtubePosts = posts.filter((post) =>
+    post.targets.some((target) => target.platform === 'youtube')
+  );
+  const bloggerPosts = posts.filter(
+    (post) =>
+      post.targets.some((target) => target.platform === 'blogger') ||
+      post.targets.some((target) => bloggerIds.has(target.accountId))
+  );
+  const mastodonPosts = posts.filter(
+    (post) =>
+      post.targets.some((target) => target.platform === 'mastodon') ||
+      post.targets.some((target) => mastodonIds.has(target.accountId))
+  );
+  const channelPosts = posts.filter((post) =>
+    post.targets.some(
+      (target) =>
+        target.platform !== 'linkedin' &&
+        target.platform !== 'youtube' &&
+        target.platform !== 'blogger' &&
+        target.platform !== 'mastodon'
+    )
+  );
+
+  const sharedAccountProps = {
+    accounts: publishable.map((account) => {
+      const media = resolve(account.platform).capabilities.media;
+      return {
+        id: account.id,
+        label: account.displayName ?? account.username ?? account.platform,
+        platform: account.platform,
+        status: account.status,
+        disabled: account.status !== 'active',
+        media: {
+          images: media.images,
+          maxItems: media.maxItems,
+          maxBytes: media.maxBytes,
+        },
+      };
+    }),
+    linkedinIds,
+    excludedPlatforms: [...new Set(messagingOnly.map((account) => account.platform))],
+  };
+
   return (
     <>
       <div className="topbar">
         <h2>Publish</h2>
-        <span className="sub">Compose once, deliver to every connected channel</span>
+        <span className="sub">Choose a workspace, compose, and track results per channel</span>
         <div className="spacer" />
         <span className="chip neutral">{posts.length} posts</span>
       </div>
 
       <div className="page">
-        <PublishForm
-          accounts={publishable.map((account) => ({
-            id: account.id,
-            label: account.displayName ?? account.username ?? account.platform,
-            platform: account.platform,
-            status: account.status,
-            disabled: account.status !== 'active',
-          }))}
-          linkedinIds={linkedinIds}
-          excludedPlatforms={[...new Set(messagingOnly.map((account) => account.platform))]}
-        />
-
-        <YoutubePostCard accounts={youtubeAccounts} />
-
-        <section className="pub-recent" aria-labelledby="pub-recent-title">
-          <div className="pub-recent-head">
-            <h3 id="pub-recent-title">Recent posts</h3>
-            <span className="chip neutral">{posts.length}</span>
-          </div>
-
-          {posts.length === 0 ? (
-            <div className="pub-recent-list">
-              <div className="pub-empty">
-                <b>No posts yet</b>
-                Published, scheduled and draft posts appear here with a result for every channel.
-              </div>
-            </div>
-          ) : (
-            <div className="pub-recent-list">
-              {posts.map((post) => (
-                <article key={post.id} className="pub-post">
-                  {post.media?.[0]?.url && post.media[0].kind !== 'video' ? (
-                    <img className="pub-post-thumb" src={post.media[0].url} alt="" />
-                  ) : (
-                    <span className="pub-post-thumb" aria-hidden="true">
-                      {post.media?.[0]?.kind === 'video' ? 'VID' : 'Aa'}
-                    </span>
-                  )}
-
-                  <div className="pub-post-body">
-                    <p className="pub-post-text">
-                      {post.content?.trim() ||
-                        (post.media?.[0]?.kind === 'video' ? 'Video post' : 'Image post')}
-                    </p>
-                    <div className="pub-legs">
-                      {post.targets.map((target) => (
-                        <span
-                          key={target.accountId}
-                          className={`pub-leg ${legTone(target.status)}`}
-                          title={target.errorMessage ?? undefined}
-                        >
-                          <span className="dot" aria-hidden="true" />
-                          {platformLabel(target.platform)} · {target.status}
-                          {target.processingStatus ? ` · ${target.processingStatus}` : ''}
-                        </span>
-                      ))}
+        <PublishTabs
+          counts={{
+            linkedin: linkedinPosts.length,
+            youtube: youtubePosts.length,
+            blogger: bloggerPosts.length,
+            mastodon: mastodonPosts.length,
+            channels: channelPosts.length,
+          }}
+          linkedin={
+            <>
+              <PublishForm {...sharedAccountProps} fixedKind="linkedin" />
+              <RecentPosts posts={linkedinPosts} title="LinkedIn posts" />
+            </>
+          }
+          youtube={
+            <>
+              <div className="pub-shell">
+                <div className="pub-main">
+                  <YoutubePostCard accounts={youtubeAccounts} />
+                </div>
+                <aside className="pub-rail" aria-label="YouTube upload details">
+                  <section className="pub-panel">
+                    <div className="pub-panel-head">
+                      <span className="pub-panel-title">YouTube upload</span>
+                      <span className="chip neutral">
+                        {youtubeAccounts.length} channel
+                        {youtubeAccounts.length === 1 ? '' : 's'}
+                      </span>
                     </div>
-                  </div>
-
-                  <div className="pub-post-side">
-                    <span className={`chip ${postTone(post.status)}`}>{post.status}</span>
-                    <span className="pub-post-time">{formatWhen(post)}</span>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
+                    <div className="pub-panel-body pub-info-body">
+                      <div className="details-row">
+                        <span className="k">Format</span>
+                        <span className="v">MP4 · MOV · WebM</span>
+                      </div>
+                      <div className="details-row">
+                        <span className="k">File limit</span>
+                        <span className="v">50 MB POC cap</span>
+                      </div>
+                      <div className="details-row">
+                        <span className="k">Privacy</span>
+                        <span className="v">Private by default</span>
+                      </div>
+                      <div className="details-row">
+                        <span className="k">Upload</span>
+                        <span className="v">8 MiB resumable chunks</span>
+                      </div>
+                      <div className="details-row">
+                        <span className="k">Processing</span>
+                        <span className="v">Reported per post</span>
+                      </div>
+                      <div className="details-row">
+                        <span className="k">Playlists</span>
+                        <span className="v">Needs force-ssl scope</span>
+                      </div>
+                      <p className="pub-hint" style={{ margin: '10px 0 12px' }}>
+                        Titles, descriptions, tags, categories, paid promotion, AI disclosure,
+                        schedule, thumbnails and localization are configurable in the composer.
+                      </p>
+                      <Link className="btn sm" href="/channels">
+                        Manage YouTube channels
+                      </Link>
+                    </div>
+                  </section>
+                </aside>
+              </div>
+              <RecentPosts posts={youtubePosts} title="YouTube posts" />
+            </>
+          }
+          blogger={
+            <>
+              <BloggerPostCard accounts={bloggerAccounts} />
+              <RecentPosts posts={bloggerPosts} title="Blogger posts" />
+            </>
+          }
+          mastodon={
+            <>
+              <MastodonPostCard accounts={mastodonAccounts} />
+              <RecentPosts posts={mastodonPosts} title="Mastodon posts" />
+            </>
+          }
+          channels={
+            <>
+              <PublishForm {...sharedAccountProps} fixedKind="message" />
+              <RecentPosts posts={channelPosts} title="Channel posts" />
+            </>
+          }
+        />
       </div>
     </>
   );

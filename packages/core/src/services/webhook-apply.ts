@@ -12,6 +12,11 @@ import {
 import { listAccounts, setAccountHealth, upsertAccount } from './accounts';
 import { buildEvent, fanOut } from './outbound';
 import { recomputePostStatus, updateTargetStatus } from './publishing';
+import {
+  recordWhatsAppConsent,
+  recordWhatsAppMediaMetadata,
+  recordWhatsAppStatus,
+} from './whatsapp';
 import { sql } from 'drizzle-orm';
 import { db, row, rows } from '../db/client';
 
@@ -234,6 +239,8 @@ async function applyOne(
         participant: conversationParticipant(event.platform, account, event),
         lastMessageAt: event.occurredAt,
         lastMessagePreview: event.message.text ?? null,
+        lastCustomerMessageAt:
+          inbound && event.platform === 'whatsapp' ? event.occurredAt : undefined,
       });
 
       // An outbound send event may arrive after our placeholder row already
@@ -257,8 +264,13 @@ async function applyOne(
         status: event.message.status ?? (inbound ? 'received' : 'sent'),
         body: event.message.text ?? null,
         attachments: event.message.attachments ?? [],
+        senderRef: event.conversation.participant?.platformUserRef ?? null,
         senderName: event.conversation.participant?.name ?? null,
         sentAt: event.occurredAt,
+        messageType: event.message.messageType ?? null,
+        content: event.message.content ?? null,
+        replyToProviderId: event.message.replyTo ?? null,
+        providerCreatedAt: event.occurredAt,
       });
 
       // Only a genuinely new inbound message raises the badge. A redelivered
@@ -302,11 +314,73 @@ async function applyOne(
           );
         });
       }
+
+      if (event.platform === 'whatsapp' && inbound && saved.inserted) {
+        const contact = event.conversation.ref;
+        await recordWhatsAppConsent(
+          tenantId,
+          account.id,
+          contact,
+          event.message.text ?? ''
+        ).catch((error: unknown) => {
+          console.error(`[apply] whatsapp consent failed: ${(error as Error).message}`);
+        });
+
+        for (const attachment of event.message.attachments ?? []) {
+          if (attachment.providerId) {
+            await recordWhatsAppMediaMetadata({
+              tenantId,
+              accountId: account.id,
+              messageId: saved.id,
+              direction: 'inbound',
+              providerMediaId: attachment.providerId,
+              mimeType: attachment.contentType ?? null,
+            }).catch((error: unknown) => {
+              console.error(`[apply] whatsapp media metadata failed: ${(error as Error).message}`);
+            });
+          }
+        }
+
+        await emitWhatsAppInbound({
+          profileId,
+          tenantId,
+          accountId: account.id,
+          conversationId,
+          event,
+          messageId: saved.id,
+        }).catch((error: unknown) => {
+          console.error(
+            `[apply] whatsapp inbound fan-out failed: ${(error as Error).message}`
+          );
+        });
+      }
       return;
     }
 
     case 'message.status_changed': {
       if (!account || !event.message) return;
+
+      if (event.platform === 'whatsapp') {
+        const status = event.message.status ?? 'unknown';
+        const providerStatus =
+          event.message.providerStatus ?? status;
+        const conversationId = event.conversation
+          ? await findConversation(account.id, event.conversation.ref)
+          : null;
+        await recordWhatsAppStatus({
+          tenantId,
+          accountId: account.id,
+          conversationId,
+          providerMessageId: event.message.ref,
+          providerStatus,
+          mappedStatus: status,
+          providerTimestamp: event.occurredAt,
+          error: event.message.error ?? null,
+          errorCode: event.message.providerErrorCode ?? null,
+          eventKey: `wa_status_${account.id}_${event.message.ref}_${providerStatus}_${event.occurredAt}`,
+        });
+        return;
+      }
 
       const status = event.message.status ?? 'sent';
       await updateMessageStatus(
@@ -441,6 +515,52 @@ async function emitLineInbound(input: {
     eventId: `evt_line_${input.accountId}_${
       input.event.message?.ref ?? input.messageId
     }`,
+    occurredAt: input.event.occurredAt,
+  };
+
+  await fanOut(event, input.tenantId);
+}
+
+async function emitWhatsAppInbound(input: {
+  profileId: string;
+  tenantId: string;
+  accountId: string;
+  conversationId: string;
+  event: NormalizedEvent;
+  messageId: string;
+}): Promise<void> {
+  const profile = rows<{ external_id: string }>(
+    await db.execute(sql`
+      SELECT external_id FROM profiles WHERE id = ${input.profileId} LIMIT 1
+    `)
+  )[0];
+
+  const base = buildEvent({
+    type: 'message.received',
+    tenant: {
+      profileId: input.profileId,
+      externalId: profile?.external_id ?? '',
+    },
+    channel: { platform: 'whatsapp', accountId: input.accountId },
+    thread: {
+      id: input.conversationId,
+      platform: 'whatsapp',
+      ref: input.event.conversation?.ref ?? null,
+    },
+    message: {
+      id: input.messageId,
+      externalId: input.event.message?.ref ?? null,
+      direction: 'inbound',
+      senderId: input.event.conversation?.participant?.platformUserRef ?? null,
+      text: input.event.message?.text ?? '',
+      status: 'received',
+      sentAt: input.event.occurredAt,
+    },
+  });
+
+  const event = {
+    ...base,
+    eventId: `evt_whatsapp_${input.accountId}_${input.event.message?.ref ?? input.messageId}`,
     occurredAt: input.event.occurredAt,
   };
 

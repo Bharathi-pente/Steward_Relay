@@ -7,6 +7,11 @@ export {
   claimDueDeliveries,
   claimDueLegs,
   claimNextEvent,
+  claimWhatsAppSendJob,
+  completeWhatsAppSendJob,
+  failWhatsAppSendJob,
+  sweepWhatsAppQueuedJobs,
+  whatsappConversationWindow,
   closeQueues,
   config,
   db,
@@ -36,4 +41,10 @@ export {
   updateTargetStatus,
 } from '@relay/core';
 
-export { AuthExpired, resolve } from '@relay/adapters';
+export {
+  AuthExpired,
+  PlatformLimitation,
+  ProviderUnavailable,
+  ValidationFailed,
+  resolve,
+} from '@relay/adapters';

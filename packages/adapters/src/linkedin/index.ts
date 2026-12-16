@@ -213,6 +213,228 @@ function displayName(profile: LinkedInProfile): string {
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
+const MAX_MULTI_IMAGES = 20;
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+const ALLOWED_DOCUMENT_TYPES = new Set(['application/pdf']);
+const LINKEDIN_VERSION = process.env.LINKEDIN_API_VERSION ?? '202601';
+
+interface RestUploadResult {
+  urn?: string;
+  error?: { code: string; message: string };
+}
+
+function linkedinRestHeaders(token: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    authorization: `Bearer ${token}`,
+    'linkedin-version': LINKEDIN_VERSION,
+    'x-restli-protocol-version': '2.0.0',
+    ...extra,
+  };
+}
+
+function isLinkedInUploadUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return (
+      url.protocol === 'https:' &&
+      (host === 'linkedin.com' ||
+        host.endsWith('.linkedin.com') ||
+        host.endsWith('.licdn.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function uploadRestAsset(
+  token: string,
+  kind: 'images' | 'documents',
+  owner: string,
+  media: ResolvedMedia,
+  contentType: string,
+  maxBytes: number,
+  mimeLabel: string
+): Promise<RestUploadResult> {
+  const bytes = media.bytes;
+  if (!bytes || bytes.length === 0) {
+    return { error: { code: 'validation_failed', message: `The ${kind === 'images' ? 'image' : 'document'} could not be read.` } };
+  }
+  if (bytes.length > maxBytes) {
+    return {
+      error: {
+        code: 'platform_limitation',
+        message: `LinkedIn accepts ${mimeLabel} up to ${Math.round(maxBytes / (1024 * 1024))} MB.`,
+      },
+    };
+  }
+
+  let initialized: Response;
+  try {
+    initialized = await fetch(`${API}/rest/${kind}?action=initializeUpload`, {
+      method: 'POST',
+      headers: linkedinRestHeaders(token, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ initializeUploadRequest: { owner } }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    return {
+      error: {
+        code: 'provider_unavailable',
+        message: `No response from LinkedIn: ${(error as Error).message}. Check before retrying.`,
+      },
+    };
+  }
+
+  if (initialized.status === 401) {
+    return { error: { code: 'auth_expired', message: 'LinkedIn rejected the token. Reconnect the account.' } };
+  }
+  if (initialized.status === 403) {
+    return {
+      error: {
+        code: 'platform_limitation',
+        message: 'LinkedIn refused the media upload permission. Reconnect with w_member_social.',
+      },
+    };
+  }
+  if (!initialized.ok) {
+    const detail = (await initialized.text().catch(() => '')).slice(0, 300);
+    return {
+      error: {
+        code: 'provider_rejected',
+        message: `LinkedIn refused the ${kind === 'images' ? 'image' : 'document'} upload (${initialized.status}). ${detail}`.trim(),
+      },
+    };
+  }
+
+  const payload = (await initialized.json().catch(() => null)) as
+    | {
+        value?: {
+          uploadUrl?: string;
+          image?: string;
+          document?: string;
+        };
+      }
+    | null;
+  const uploadUrl = payload?.value?.uploadUrl;
+  const urn = kind === 'images' ? payload?.value?.image : payload?.value?.document;
+
+  if (!uploadUrl || !urn || !isLinkedInUploadUrl(uploadUrl)) {
+    return {
+      error: {
+        code: 'provider_unavailable',
+        message: 'LinkedIn did not return a valid upload target.',
+      },
+    };
+  }
+
+  let uploaded: Response;
+  try {
+    uploaded = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': contentType,
+      },
+      body: new Uint8Array(bytes),
+      redirect: 'error',
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (error) {
+    return {
+      error: {
+        code: 'provider_unavailable',
+        message: `Uploading the ${kind === 'images' ? 'image' : 'document'} failed: ${(error as Error).message}. The post may exist — check before retrying.`,
+      },
+    };
+  }
+
+  if (!uploaded.ok) {
+    const detail = (await uploaded.text().catch(() => '')).slice(0, 300);
+    return {
+      error: {
+        code: uploaded.status === 401 ? 'auth_expired' : 'provider_rejected',
+        message: `LinkedIn refused the ${kind === 'images' ? 'image' : 'document'} (${uploaded.status}). ${detail}`.trim(),
+      },
+    };
+  }
+
+  return { urn };
+}
+
+interface RestPostResult {
+  postId?: string;
+  error?: { code: string; message: string };
+}
+
+async function createRestPost(
+  token: string,
+  body: Record<string, unknown>
+): Promise<RestPostResult> {
+  let response: Response;
+  try {
+    response = await fetch(`${API}/rest/posts`, {
+      method: 'POST',
+      headers: linkedinRestHeaders(token, { 'content-type': 'application/json' }),
+      body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    return {
+      error: {
+        code: 'provider_unavailable',
+        message: `No response from LinkedIn: ${(error as Error).message}. The post may exist — check before retrying.`,
+      },
+    };
+  }
+
+  if (response.status === 401) {
+    return { error: { code: 'auth_expired', message: 'LinkedIn rejected the token. Reconnect the account.' } };
+  }
+  if (response.status !== 201) {
+    const detail = (await response.text().catch(() => '')).slice(0, 300);
+    return {
+      error: {
+        code: response.status === 403 ? 'platform_limitation' : 'provider_rejected',
+        message: `LinkedIn refused the post (${response.status}). ${detail}`.trim(),
+      },
+    };
+  }
+
+  const postId = response.headers.get('x-restli-id');
+  if (!postId) {
+    return {
+      error: {
+        code: 'unknown_outcome',
+        message: 'LinkedIn accepted the request but returned no post id; verify before retrying.',
+      },
+    };
+  }
+  return { postId };
+}
+
+function restPostBody(
+  author: string,
+  text: string,
+  visibility: string,
+  content?: Record<string, unknown>
+): Record<string, unknown> {
+  return {
+    author,
+    commentary: text,
+    visibility,
+    distribution: {
+      feedDistribution: 'MAIN_FEED',
+      targetEntities: [],
+      thirdPartyDistributionChannels: [],
+    },
+    lifecycleState: 'PUBLISHED',
+    isReshareDisabledByAuthor: false,
+    ...(content ? { content } : {}),
+  };
+}
 
 interface ImageUploadResult {
   asset?: string;
@@ -359,7 +581,7 @@ export const linkedinAdapter: PlatformAdapter = {
     // No inbox: messaging is not in our scopes, so the UI must not offer it.
     inbox: false,
     analytics: false,
-    media: { maxItems: 1, images: true, video: false, maxBytes: 8 * 1024 * 1024 },
+    media: { maxItems: 20, images: true, video: false, maxBytes: 50 * 1024 * 1024 },
     postTypes: ['text', 'image'],
     features: {
       typing: false,
@@ -449,13 +671,58 @@ export const linkedinAdapter: PlatformAdapter = {
       cred: Credential
     ): Promise<PublishResult> {
       const text = target.content?.trim() ?? '';
-      const image = (media ?? []).find(
+      const allMedia = media ?? [];
+      const images = allMedia.filter(
         (item) =>
           Boolean(item.bytes && item.bytes.length > 0) &&
           (item.contentType ?? '').toLowerCase().startsWith('image/')
       );
+      const document = allMedia.find(
+        (item) =>
+          Boolean(item.bytes && item.bytes.length > 0) &&
+          (item.contentType ?? '').toLowerCase() === 'application/pdf'
+      );
+      const image = images[0];
 
-      if (!text && !image) {
+      if (document && images.length > 0) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'validation_failed',
+            message: 'LinkedIn accepts either images or one PDF carousel, not both.',
+          },
+        };
+      }
+      if (images.length > MAX_MULTI_IMAGES) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'platform_limitation',
+            message: `LinkedIn multi-image posts support up to ${MAX_MULTI_IMAGES} images.`,
+          },
+        };
+      }
+      if (
+        document &&
+        ((document.contentType ?? '').toLowerCase() !== 'application/pdf' ||
+          !ALLOWED_DOCUMENT_TYPES.has((document.contentType ?? '').toLowerCase()))
+      ) {
+        return {
+          status: 'pending',
+          error: { code: 'platform_limitation', message: 'LinkedIn carousel documents must be PDF.' },
+        };
+      }
+      if (document && (document.bytes?.length ?? 0) > MAX_PDF_BYTES) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'platform_limitation',
+            message: 'LinkedIn PDF carousels are limited to 50 MB here (LinkedIn allows 100 MB).',
+          },
+        };
+      }
+
+      if (!text && images.length === 0 && !document) {
         return {
           status: 'pending',
           error: { code: 'validation_failed', message: 'Nothing to publish.' },
@@ -476,7 +743,80 @@ export const linkedinAdapter: PlatformAdapter = {
           ? 'PUBLIC'
           : 'CONNECTIONS';
 
-      // An image is uploaded first; the post then references its asset URN.
+      const author = authorUrn(memberRef);
+
+      // PDF document carousel: Documents API -> Posts API content.media.
+      if (document) {
+        const uploaded = await uploadRestAsset(
+          cred.token,
+          'documents',
+          author,
+          document,
+          'application/pdf',
+          MAX_PDF_BYTES,
+          'PDF documents'
+        );
+        if (uploaded.error) return { status: 'pending', error: uploaded.error };
+
+        const post = await createRestPost(
+          cred.token,
+          restPostBody(author, text, visibility, {
+            media: {
+              title: String(target.options?.documentTitle ?? 'Document.pdf'),
+              id: uploaded.urn,
+            },
+          })
+        );
+        if (post.error) return { status: 'pending', error: post.error };
+        return {
+          status: 'published',
+          platformPostRef: post.postId!,
+          platformUrl: `https://www.linkedin.com/feed/update/${post.postId}/`,
+        };
+      }
+
+      // Organic multi-image post: Images API -> Posts API content.multiImage.
+      if (images.length > 1) {
+        const urns: string[] = [];
+        for (const item of images) {
+          const contentType = (item.contentType ?? '').toLowerCase();
+          if (!ALLOWED_IMAGE_TYPES.has(contentType)) {
+            return {
+              status: 'pending',
+              error: {
+                code: 'platform_limitation',
+                message: 'LinkedIn accepts JPEG, PNG or GIF images.',
+              },
+            };
+          }
+          const uploaded = await uploadRestAsset(
+            cred.token,
+            'images',
+            author,
+            item,
+            contentType,
+            MAX_IMAGE_BYTES,
+            'images'
+          );
+          if (uploaded.error) return { status: 'pending', error: uploaded.error };
+          urns.push(uploaded.urn!);
+        }
+
+        const post = await createRestPost(
+          cred.token,
+          restPostBody(author, text, visibility, {
+            multiImage: { images: urns.map((id) => ({ id })) },
+          })
+        );
+        if (post.error) return { status: 'pending', error: post.error };
+        return {
+          status: 'published',
+          platformPostRef: post.postId!,
+          platformUrl: `https://www.linkedin.com/feed/update/${post.postId}/`,
+        };
+      }
+
+      // Single image keeps the existing legacy asset/ugcPosts flow.
       let assetUrn: string | null = null;
       if (image) {
         const result = await uploadImage(cred.token, memberRef, image);

@@ -31,7 +31,7 @@ export interface YoutubeRefreshState {
 }
 
 const YOUTUBE_DEFAULT_SCOPES =
-  'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload';
+  'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl';
 
 export async function saveYoutubeApp(
   _prev: YoutubeAppFormState,

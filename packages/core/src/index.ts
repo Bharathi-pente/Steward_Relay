@@ -134,6 +134,36 @@ export {
   type LineWebhookConnection,
 } from './services/line';
 export {
+  whatsappEnabled,
+  whatsappConfigured,
+  whatsappGraphVersion,
+  whatsappWebhookUrl,
+  listWhatsAppAccounts,
+  saveWhatsAppAccount,
+  markWhatsAppSubscription,
+  markWhatsAppWebhook,
+  markWhatsAppSendSuccess,
+  markWhatsAppError,
+  resolveWhatsAppWebhookAccount,
+  quarantineWhatsAppEvent,
+  normalizeWhatsAppRecipient,
+  whatsappConversationWindow,
+  createWhatsAppOutboundMessage,
+  claimWhatsAppSendJob,
+  completeWhatsAppSendJob,
+  failWhatsAppSendJob,
+  sweepWhatsAppQueuedJobs,
+  recordWhatsAppStatus,
+  recordWhatsAppConsent,
+  recordWhatsAppMediaMetadata,
+  saveWhatsAppTemplates,
+  listWhatsAppTemplates,
+  readWhatsAppCredential,
+  type WhatsAppAccountView,
+  type WhatsAppOutboundPayload,
+  type ClaimedWhatsAppJob,
+} from './services/whatsapp';
+export {
   upsertConversation,
   upsertMessage,
   updateMessageStatus,
@@ -162,6 +192,11 @@ export {
   type BlueskyInboxState,
 } from './services/bluesky-sync';
 export {
+  saveMastodonApp,
+  getMastodonAppSecret,
+  type MastodonAppSecret,
+} from './services/mastodon';
+export {
   createPost,
   getPost,
   listPosts,
@@ -182,6 +217,7 @@ export {
   recordUpload,
   storeUpload,
   storeVideoUpload,
+  storeDocumentUpload,
   readAssetBytes,
   getAsset,
   assertMediaOwned,
@@ -193,9 +229,11 @@ export {
   checksum,
   isSupportedImage,
   isSupportedVideo,
+  isSupportedDocument,
   kindFromContentType,
   MAX_IMAGE_BYTES,
   MAX_VIDEO_BYTES,
+  MAX_DOCUMENT_BYTES,
   type MediaAsset,
   type PostMediaAsset,
 } from './services/media';

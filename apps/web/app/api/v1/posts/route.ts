@@ -11,6 +11,7 @@ import {
   store,
   type PostMode,
 } from '@relay/core';
+import { sanitizeBloggerHtml } from '@relay/adapters';
 import { handler, idempotencyKey, requestId } from '@/lib/api-handler';
 
 export const runtime = 'nodejs';
@@ -108,6 +109,76 @@ export const POST = handler(
         status: 400,
         code: 'validation',
       });
+    }
+
+    if (accounts.some((account) => account.platform === 'mastodon')) {
+      if (accounts.some((account) => account.platform !== 'mastodon')) {
+        throw Object.assign(new Error('Publish Mastodon posts separately from other channels.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      const visibility = String(options['visibility'] ?? 'public');
+      if (!['public', 'unlisted', 'private'].includes(visibility)) {
+        throw Object.assign(
+          new Error('Mastodon visibility must be public, unlisted or private.'),
+          { status: 400, code: 'validation' }
+        );
+      }
+      const spoilerText = String(options['spoilerText'] ?? '');
+      if (spoilerText.length > 500) {
+        throw Object.assign(
+          new Error('Mastodon content warnings are limited to 500 characters.'),
+          { status: 400, code: 'validation' }
+        );
+      }
+      if (!(body.content ?? '').trim()) {
+        throw Object.assign(new Error('Mastodon needs text to publish.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+    }
+
+    if (accounts.some((account) => account.platform === 'blogger')) {
+      if (accounts.some((account) => account.platform !== 'blogger')) {
+        throw Object.assign(new Error('Publish Blogger articles separately from other channels.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      const title = String(options['title'] ?? '').trim();
+      const rawContent = body.content ?? '';
+      const labels = Array.isArray(options['labels'])
+        ? (options['labels'] as unknown[]).map((label) => String(label).trim()).filter(Boolean)
+        : [];
+      if (!title) {
+        throw Object.assign(new Error('Blogger needs a title.'), { status: 400, code: 'validation' });
+      }
+      if (title.length > 200) {
+        throw Object.assign(new Error('Blogger titles are limited to 200 characters.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (!rawContent.trim() || !sanitizeBloggerHtml(rawContent)) {
+        throw Object.assign(new Error('Blogger needs article content.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (labels.length > 20) {
+        throw Object.assign(new Error('Blogger allows up to 20 labels.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (labels.some((label) => label.length > 200)) {
+        throw Object.assign(new Error('Each Blogger label is limited to 200 characters.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
     }
 
     if (accounts.some((account) => account.platform === 'youtube')) {

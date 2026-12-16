@@ -23,6 +23,13 @@ import { telegramAdapter, whatsappAdapter, slackAdapter, capabilityMatrix } from
 const TENANT = '00000000-0000-4000-8000-0000000000aa';
 
 async function main() {
+  // Demo creds must never mix with a live WhatsApp/Meta connector or production data.
+  if (process.env.NODE_ENV === 'production' || process.env.WHATSAPP_ENABLED === 'true') {
+    console.error(
+      'Refusing to seed demo data while NODE_ENV=production or WHATSAPP_ENABLED=true. Use an isolated demo environment.'
+    );
+    process.exit(1);
+  }
   await db.execute(sql`
     INSERT INTO tenants (id, name) VALUES (${TENANT}, 'Acme Corp')
     ON CONFLICT (id) DO NOTHING

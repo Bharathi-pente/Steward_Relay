@@ -6,6 +6,8 @@ import {
   listConversations,
   listMessages,
   listAccounts,
+  listWhatsAppTemplates,
+  whatsappConversationWindow,
 } from '@relay/core';
 import { requireSession } from '@/lib/session';
 import { Composer } from './composer';
@@ -86,6 +88,27 @@ export default async function InboxPage({
   const unread = conversations.reduce((sum, row) => sum + row.unreadCount, 0);
   const messages = await listMessages(session.scope, active);
   const delivery = await conversationDeliveryState(session.scope, current.id);
+
+  let whatsapp:
+    | {
+        withinWindow: boolean;
+        expiresAt: string | null;
+        templates: Array<{ name: string; language: string }>;
+      }
+    | undefined;
+  if (current.platform === 'whatsapp') {
+    const [window, templates] = await Promise.all([
+      whatsappConversationWindow(current.id),
+      listWhatsAppTemplates(session.scope, current.accountId).catch(() => []),
+    ]);
+    whatsapp = {
+      withinWindow: window.withinWindow,
+      expiresAt: window.expiresAt,
+      templates: templates
+        .filter((template) => template.status.toUpperCase() === 'APPROVED')
+        .map((template) => ({ name: template.name, language: template.language })),
+    };
+  }
 
   const account = accounts.find((row) => row.id === current.accountId);
   const caps = (account?.capabilities ?? {}) as {
@@ -205,6 +228,23 @@ export default async function InboxPage({
                 </div>
               ) : null}
 
+              {whatsapp ? (
+                <div
+                  className="note"
+                  style={{ marginBottom: 10 }}
+                >
+                  <span style={{ flex: 1 }}>
+                    {whatsapp.withinWindow
+                      ? `WhatsApp 24-hour customer window is open${
+                          whatsapp.expiresAt
+                            ? ` until ${new Date(whatsapp.expiresAt).toLocaleString()}`
+                            : ''
+                        }.`
+                      : 'WhatsApp 24-hour customer window is closed. Free-form text is blocked; send an approved template instead.'}
+                  </span>
+                </div>
+              ) : null}
+
               <div className="caprow">
                 <Cap on={Boolean(caps.features?.typing)} label="typing" />
                 <Cap on={Boolean(caps.features?.readReceipts)} label="read receipts" />
@@ -217,7 +257,7 @@ export default async function InboxPage({
                 )}
               </div>
 
-              <Composer conversationId={current.id} />
+              <Composer conversationId={current.id} whatsapp={whatsapp} />
             </div>
           </div>
         </div>

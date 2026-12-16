@@ -6,13 +6,16 @@ import {
   createPost,
   enqueue,
   findDuplicateTarget,
+  getAsset,
   hashContent,
   lookup,
   QUEUE_NAMES,
   store,
+  storeDocumentUpload,
   storeUpload,
   storeVideoUpload,
 } from '@relay/core';
+import { resolve, sanitizeBloggerHtml } from '@relay/adapters';
 import { requireSession } from '@/lib/session';
 
 export interface PublishResult {
@@ -36,8 +39,25 @@ interface SubmitInput {
   hasVideo?: boolean;
 }
 
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const LINKEDIN_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+const MAX_TOTAL_MEDIA_BYTES = 50 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
+const CHANNEL_LABELS: Record<string, string> = {
+  linkedin: 'LinkedIn',
+  bluesky: 'Bluesky',
+  telegram: 'Telegram',
+  slack: 'Slack',
+  discord: 'Discord',
+  youtube: 'YouTube',
+  whatsapp: 'WhatsApp',
+  imessage: 'iMessage',
+  line: 'LINE',
+};
+const BLOGGER_TITLE_LIMIT = 200;
+const BLOGGER_LABEL_LIMIT = 20;
+const BLOGGER_LABEL_CHAR_LIMIT = 200;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const VIDEO_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
 
@@ -49,19 +69,81 @@ function failure(error: unknown): PublishResult {
 }
 
 /**
- * Store an attached image (if any) and return its asset ids. Server actions
- * receive a File inside FormData, so no upload route is needed for the UI.
+ * Store attached media (images or one LinkedIn PDF) and return asset ids.
+ * Server actions receive File objects inside FormData, so no upload route is
+ * needed for the UI.
  */
-async function storeFormImage(formData: FormData): Promise<string[]> {
-  const file = formData.get('image');
+async function storeFormMedia(formData: FormData, kind: string): Promise<string[]> {
+  const files = formData
+    .getAll('image')
+    .filter((value): value is File => value instanceof File && value.size > 0);
+  if (files.length === 0) return [];
+
+  const pdfs = files.filter((file) => (file.type || '').toLowerCase() === 'application/pdf');
+  if (pdfs.length > 0) {
+    if (kind !== 'linkedin') {
+      throw new Error('PDF carousels are only supported for LinkedIn posts.');
+    }
+    if (files.length > 1) {
+      throw new Error('Attach either images or one PDF carousel, not both.');
+    }
+    const pdf = pdfs[0]!;
+    if (pdf.size > MAX_PDF_BYTES) {
+      throw new Error('PDF carousels must be 50 MB or smaller for this POC.');
+    }
+    const session = await requireSession();
+    const asset = await storeDocumentUpload({
+      tenantId: session.scope.tenantId,
+      profileId: session.profileId ?? null,
+      filename: pdf.name,
+      contentType: 'application/pdf',
+      bytes: Buffer.from(await pdf.arrayBuffer()),
+    });
+    return [asset.id];
+  }
+
+  if (files.length > 20) {
+    throw new Error('Attach up to 20 images.');
+  }
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  if (total > MAX_TOTAL_MEDIA_BYTES) {
+    throw new Error('Attachments can total at most 50 MB for this POC.');
+  }
+  const maxImageBytes = kind === 'linkedin' ? LINKEDIN_IMAGE_BYTES : MAX_IMAGE_BYTES;
+
+  const session = await requireSession();
+  const ids: string[] = [];
+  for (const file of files) {
+    const contentType = (file.type || '').toLowerCase();
+    if (!IMAGE_TYPES.has(contentType)) {
+      throw new Error('Attach JPEG, PNG or GIF images.');
+    }
+    if (file.size > maxImageBytes) {
+      throw new Error(`Images must be ${Math.round(maxImageBytes / (1024 * 1024))} MB or smaller.`);
+    }
+    const asset = await storeUpload({
+      tenantId: session.scope.tenantId,
+      profileId: session.profileId ?? null,
+      filename: file.name,
+      contentType,
+      bytes: Buffer.from(await file.arrayBuffer()),
+    });
+    ids.push(asset.id);
+  }
+  return ids;
+}
+
+/** Store an optional YouTube custom thumbnail (JPEG/PNG, up to 2 MB). */
+async function storeFormThumbnail(formData: FormData): Promise<string[]> {
+  const file = formData.get('thumbnail');
   if (!(file instanceof File) || file.size === 0) return [];
 
   const contentType = (file.type || '').toLowerCase();
-  if (!IMAGE_TYPES.has(contentType)) {
-    throw new Error('Attach a JPEG, PNG or GIF image.');
+  if (!['image/jpeg', 'image/png'].includes(contentType)) {
+    throw new Error('YouTube thumbnails must be JPEG or PNG.');
   }
-  if (file.size > MAX_IMAGE_BYTES) {
-    throw new Error('Images must be 8 MB or smaller.');
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error('YouTube thumbnails must be 2 MB or smaller.');
   }
 
   const session = await requireSession();
@@ -72,7 +154,6 @@ async function storeFormImage(formData: FormData): Promise<string[]> {
     contentType,
     bytes: Buffer.from(await file.arrayBuffer()),
   });
-
   return [asset.id];
 }
 
@@ -126,6 +207,63 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
         message: 'Bluesky allows 300 characters. Shorten the post or deselect Bluesky.',
       };
     }
+    const bloggerAccounts = accounts.filter((account) => account.platform === 'blogger');
+    if (bloggerAccounts.length > 0) {
+      if (bloggerAccounts.length !== accounts.length) {
+        return { ok: false, message: 'Publish Blogger articles separately from other channels.' };
+      }
+      const title = String(input.options?.title ?? '').trim();
+      const labels = Array.isArray(input.options?.labels)
+        ? (input.options.labels as unknown[]).map((label) => String(label).trim()).filter(Boolean)
+        : [];
+      if (!title) return { ok: false, message: 'Blogger needs a title.' };
+      if (title.length > BLOGGER_TITLE_LIMIT) {
+        return { ok: false, message: `Blogger titles are limited to ${BLOGGER_TITLE_LIMIT} characters.` };
+      }
+      if (!input.content.trim()) return { ok: false, message: 'Blogger needs article content.' };
+      if (!sanitizeBloggerHtml(input.content)) {
+        return { ok: false, message: 'Blogger article content is empty after removing unsafe HTML.' };
+      }
+      if (labels.length > BLOGGER_LABEL_LIMIT) {
+        return { ok: false, message: `Blogger allows up to ${BLOGGER_LABEL_LIMIT} labels.` };
+      }
+      if (labels.some((label) => label.length > BLOGGER_LABEL_CHAR_LIMIT)) {
+        return {
+          ok: false,
+          message: `Each Blogger label is limited to ${BLOGGER_LABEL_CHAR_LIMIT} characters.`,
+        };
+      }
+    }
+    const mastodonAccounts = accounts.filter((account) => account.platform === 'mastodon');
+    if (mastodonAccounts.length > 0) {
+      if (mastodonAccounts.length !== accounts.length) {
+        return { ok: false, message: 'Publish Mastodon posts separately from other channels.' };
+      }
+      const visibility = String(input.options?.visibility ?? 'public');
+      if (!['public', 'unlisted', 'private'].includes(visibility)) {
+        return {
+          ok: false,
+          message: 'Mastodon visibility must be public, unlisted or private.',
+        };
+      }
+      const spoilerText = String(input.options?.spoilerText ?? '');
+      if (spoilerText.length > 500) {
+        return { ok: false, message: 'Mastodon content warnings are limited to 500 characters.' };
+      }
+      if (!input.content.trim()) {
+        return { ok: false, message: 'Mastodon needs text to publish.' };
+      }
+      for (const account of mastodonAccounts) {
+        const caps = account.capabilities as { mastodon?: { maxCharacters?: number } };
+        const maxCharacters = Number(caps.mastodon?.maxCharacters ?? 500) || 500;
+        if ([...input.content].length > maxCharacters) {
+          return {
+            ok: false,
+            message: `${account.displayName ?? 'This Mastodon instance'} allows ${maxCharacters} characters.`,
+          };
+        }
+      }
+    }
     const youtube = accounts.filter((account) => account.platform === 'youtube');
     if (youtube.length > 0) {
       const title = String(input.options?.title ?? '').trim();
@@ -148,15 +286,103 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
       if (!/^\d+$/.test(categoryId)) {
         return { ok: false, message: 'YouTube category must be a numeric category id.' };
       }
+      const tags = Array.isArray(input.options?.tags)
+        ? (input.options.tags as unknown[]).map((tag) => String(tag))
+        : [];
+      if (tags.reduce((sum, tag) => sum + tag.length, 0) > 500) {
+        return { ok: false, message: 'YouTube tags are limited to 500 characters in total.' };
+      }
+      const playlistMode = String(input.options?.playlistMode ?? 'none');
+      const playlistTitle = String(input.options?.playlistTitle ?? '').trim();
+      const playlistId = String(input.options?.playlistId ?? '').trim();
+      const playlistPrivacy = String(input.options?.playlistPrivacyStatus ?? 'private');
+      if (playlistMode === 'new') {
+        if (!playlistTitle) return { ok: false, message: 'A new playlist needs a title.' };
+        if (playlistTitle.length > 150) {
+          return { ok: false, message: 'Playlist titles are limited to 150 characters.' };
+        }
+        if (!['private', 'unlisted', 'public'].includes(playlistPrivacy)) {
+          return { ok: false, message: 'Choose a valid playlist privacy setting.' };
+        }
+      }
+      if (playlistMode === 'existing' && !/^[A-Za-z0-9_-]{8,64}$/.test(playlistId)) {
+        return { ok: false, message: 'Enter a valid YouTube playlist ID.' };
+      }
+      const license = String(input.options?.license ?? 'youtube');
+      if (!['youtube', 'creativeCommon'].includes(license)) {
+        return { ok: false, message: 'YouTube license must be standard or Creative Commons.' };
+      }
+      const publishAt = String(input.options?.publishAt ?? '').trim();
+      if (publishAt && (Number.isNaN(new Date(publishAt).getTime()) || privacy !== 'private')) {
+        return { ok: false, message: 'Scheduled YouTube videos must be private with a valid time.' };
+      }
+      const localizations = input.options?.localizations;
+      if (
+        localizations &&
+        typeof localizations === 'object' &&
+        Object.keys(localizations as Record<string, unknown>).length > 0 &&
+        !String(input.options?.defaultLanguage ?? '').trim()
+      ) {
+        return { ok: false, message: 'Set a default language when adding localized metadata.' };
+      }
     }
 
-    if (
-      !input.hasVideo &&
-      !input.content &&
-      (input.mediaAssetIds?.length ?? 0) > 0 &&
-      accounts.some((account) => account.platform !== 'linkedin' && account.platform !== 'bluesky')
-    ) {
-      return { ok: false, message: 'Add text for channels that do not support image-only posts.' };
+    if (!input.hasVideo && (input.mediaAssetIds?.length ?? 0) > 0) {
+      const assets = [];
+      for (const assetId of input.mediaAssetIds ?? []) {
+        assets.push(await getAsset(session.scope, assetId));
+      }
+      const images = assets.filter((asset) =>
+        (asset.contentType ?? '').toLowerCase().startsWith('image/')
+      );
+      const documents = assets.filter((asset) => asset.kind === 'document');
+
+      if (documents.length > 0) {
+        if (documents.length > 1) {
+          return { ok: false, message: 'Attach one PDF carousel per post.' };
+        }
+        if (images.length > 0) {
+          return { ok: false, message: 'Attach either images or one PDF carousel, not both.' };
+        }
+        if (accounts.some((account) => account.platform !== 'linkedin')) {
+          return { ok: false, message: 'PDF carousels are only supported for LinkedIn.' };
+        }
+      }
+
+      if (images.length > 0) {
+        for (const account of accounts) {
+          const media = resolve(account.platform).capabilities.media;
+          const label = CHANNEL_LABELS[account.platform] ?? account.platform;
+          if (!media.images || media.maxItems <= 0) continue;
+          if (images.length > media.maxItems) {
+            return {
+              ok: false,
+              message: `${label} allows up to ${media.maxItems} image${media.maxItems === 1 ? '' : 's'} per post.`,
+            };
+          }
+          const maxBytes =
+            account.platform === 'linkedin' ? LINKEDIN_IMAGE_BYTES : media.maxBytes;
+          if (images.some((asset) => asset.bytes > maxBytes)) {
+            return {
+              ok: false,
+              message: `${label} images must be ${Math.round(maxBytes / (1024 * 1024))} MB or smaller.`,
+            };
+          }
+        }
+
+        if (
+          !input.content &&
+          accounts.some((account) => {
+            const media = resolve(account.platform).capabilities.media;
+            return !media.images || media.maxItems <= 0;
+          })
+        ) {
+          return {
+            ok: false,
+            message: 'Add text for channels that do not support image-only posts.',
+          };
+        }
+      }
     }
 
     // Media ids are part of the fingerprint: two image-only posts are not the
@@ -251,7 +477,7 @@ export async function publishPost(formData: FormData): Promise<PublishResult> {
   let mediaAssetIds: string[] = [];
   try {
     mediaAssetIds =
-      kind === 'youtube' ? await storeFormVideo(formData) : await storeFormImage(formData);
+      kind === 'youtube' ? await storeFormVideo(formData) : await storeFormMedia(formData, kind);
   } catch (error) {
     return failure(error);
   }
@@ -279,6 +505,117 @@ export async function publishPost(formData: FormData): Promise<PublishResult> {
   });
 }
 
+/** Mastodon composer: visibility, content warning and images with alt text. */
+export async function publishMastodon(formData: FormData): Promise<PublishResult> {
+  const content = String(formData.get('content') ?? '').trim();
+  const rawVisibility = String(formData.get('visibility') ?? 'public');
+  const visibility = ['public', 'unlisted', 'private'].includes(rawVisibility) ? rawVisibility : '';
+  const spoilerText = String(formData.get('spoilerText') ?? '').trim();
+  const sensitive = formData.get('sensitive') === 'on';
+  const accountIds = formData.getAll('accountIds').map(String).filter(Boolean);
+  const modeRaw = String(formData.get('mode') ?? 'now');
+  const mode: PostMode = modeRaw === 'time' ? 'time' : 'now';
+  const scheduledFor = String(formData.get('scheduledFor') ?? '') || undefined;
+  const timezone = String(formData.get('timezone') ?? '') || undefined;
+
+  if (accountIds.length === 0) {
+    return { ok: false, message: 'Select at least one Mastodon account.' };
+  }
+  if (!content) return { ok: false, message: 'Mastodon needs text to publish.' };
+  if (!visibility) {
+    return { ok: false, message: 'Mastodon visibility must be public, unlisted or private.' };
+  }
+  if (spoilerText.length > 500) {
+    return { ok: false, message: 'Mastodon content warnings are limited to 500 characters.' };
+  }
+  if (mode === 'time' && (!scheduledFor || !timezone)) {
+    return { ok: false, message: 'Scheduled posts need both a date and a timezone.' };
+  }
+
+  let mediaAssetIds: string[] = [];
+  try {
+    mediaAssetIds = await storeFormMedia(formData, 'mastodon');
+  } catch (error) {
+    return failure(error);
+  }
+
+  const rawAltTexts = formData.getAll('mediaAlt').map((value) => String(value ?? ''));
+  const mediaAltTexts = mediaAssetIds.map((_id, index) =>
+    (rawAltTexts[index] ?? '').trim().slice(0, 1500)
+  );
+
+  return submitPost({
+    content,
+    accountIds,
+    mode,
+    scheduledFor,
+    timezone,
+    options: { visibility, spoilerText, sensitive, mediaAltTexts },
+    mediaAssetIds,
+  });
+}
+
+function bloggerLabelList(value: string): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const part of value.split(/[,\n]/)) {
+    const label = part.trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(label);
+  }
+  return labels;
+}
+
+/** Blogger article composer: title + sanitized HTML + labels, publish now or schedule. */
+export async function publishBlogger(formData: FormData): Promise<PublishResult> {
+  const title = String(formData.get('bloggerTitle') ?? '').trim();
+  const rawContent = String(formData.get('content') ?? '').trim();
+  const labels = bloggerLabelList(String(formData.get('bloggerLabels') ?? ''));
+  const accountIds = formData.getAll('accountIds').map(String).filter(Boolean);
+  const modeRaw = String(formData.get('mode') ?? 'now');
+  const mode: PostMode = modeRaw === 'time' ? 'time' : 'now';
+  const scheduledFor = String(formData.get('scheduledFor') ?? '') || undefined;
+  const timezone = String(formData.get('timezone') ?? '') || undefined;
+
+  if (accountIds.length === 0) {
+    return { ok: false, message: 'Select at least one Blogger blog.' };
+  }
+  if (!title) return { ok: false, message: 'Blogger needs a title.' };
+  if (title.length > BLOGGER_TITLE_LIMIT) {
+    return { ok: false, message: `Blogger titles are limited to ${BLOGGER_TITLE_LIMIT} characters.` };
+  }
+  if (!rawContent) return { ok: false, message: 'Blogger needs article content.' };
+  const content = sanitizeBloggerHtml(rawContent);
+  if (!content) {
+    return { ok: false, message: 'Blogger article content is empty after removing unsafe HTML.' };
+  }
+  if (labels.length > BLOGGER_LABEL_LIMIT) {
+    return { ok: false, message: `Blogger allows up to ${BLOGGER_LABEL_LIMIT} labels.` };
+  }
+  if (labels.some((label) => label.length > BLOGGER_LABEL_CHAR_LIMIT)) {
+    return {
+      ok: false,
+      message: `Each Blogger label is limited to ${BLOGGER_LABEL_CHAR_LIMIT} characters.`,
+    };
+  }
+  if (mode === 'time' && (!scheduledFor || !timezone)) {
+    return { ok: false, message: 'Scheduled posts need both a date and a timezone.' };
+  }
+
+  return submitPost({
+    content,
+    accountIds,
+    mode,
+    scheduledFor,
+    timezone,
+    options: { title, labels },
+    mediaAssetIds: [],
+  });
+}
+
 /**
  * YouTube video composer.
  *
@@ -289,10 +626,53 @@ export async function publishPost(formData: FormData): Promise<PublishResult> {
 export async function publishYouTube(formData: FormData): Promise<PublishResult> {
   const title = String(formData.get('youtubeTitle') ?? '').trim();
   const description = String(formData.get('content') ?? '').trim();
-  const privacyStatus = String(formData.get('privacyStatus') ?? 'private');
+  let privacyStatus = String(formData.get('privacyStatus') ?? 'private');
   const categoryId = String(formData.get('categoryId') ?? '28').trim();
   const madeForKids = formData.get('madeForKids') === 'on';
   const accountIds = formData.getAll('accountIds').map(String).filter(Boolean);
+  const paidPromotion = formData.get('paidPromotion') === 'on';
+  const containsSyntheticMedia = formData.get('containsSyntheticMedia') === 'on';
+  const license = String(formData.get('license') ?? 'youtube');
+  const embeddable = String(formData.get('embeddable') ?? 'true') !== 'false';
+  const publicStatsViewable = String(formData.get('publicStatsViewable') ?? 'true') !== 'false';
+  const defaultLanguage = String(formData.get('defaultLanguage') ?? '').trim();
+  const defaultAudioLanguage = String(formData.get('defaultAudioLanguage') ?? '').trim();
+  const localizationLanguage = String(formData.get('localizationLanguage') ?? '').trim();
+  const localizedTitle = String(formData.get('localizedTitle') ?? '').trim();
+  const localizedDescription = String(formData.get('localizedDescription') ?? '').trim();
+  const rawPublishAt = String(formData.get('publishAt') ?? '').trim();
+  let publishAt: string | undefined;
+  if (rawPublishAt) {
+    const parsed = new Date(rawPublishAt);
+    if (Number.isNaN(parsed.getTime())) {
+      return { ok: false, message: 'Enter a valid scheduled publish time.' };
+    }
+    publishAt = parsed.toISOString();
+    // YouTube requires scheduled videos to remain private until publishAt.
+    privacyStatus = 'private';
+  }
+
+  const seenTags = new Set<string>();
+  const tags: string[] = [];
+  for (const part of String(formData.get('youtubeTags') ?? '').split(/[,\n]/)) {
+    const tag = part.trim().replace(/^#+/, '').trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seenTags.has(key)) continue;
+    seenTags.add(key);
+    tags.push(tag);
+  }
+  if (tags.reduce((sum, tag) => sum + tag.length, 0) > 500) {
+    return { ok: false, message: 'YouTube tags are limited to 500 characters in total.' };
+  }
+
+  const rawPlaylistMode = String(formData.get('playlistMode') ?? 'none');
+  const playlistMode =
+    rawPlaylistMode === 'new' || rawPlaylistMode === 'existing' ? rawPlaylistMode : 'none';
+  const playlistTitle =
+    String(formData.get('playlistTitle') ?? '').trim() || (playlistMode === 'new' ? title : '');
+  const playlistPrivacyStatus = String(formData.get('playlistPrivacyStatus') ?? 'private');
+  const playlistId = String(formData.get('playlistId') ?? '').trim();
 
   if (accountIds.length === 0) {
     return { ok: false, message: 'Connect a YouTube channel in Channels first.' };
@@ -310,10 +690,42 @@ export async function publishYouTube(formData: FormData): Promise<PublishResult>
   if (!/^\d+$/.test(categoryId)) {
     return { ok: false, message: 'YouTube category must be a numeric category id.' };
   }
+  if (playlistMode === 'new') {
+    if (!playlistTitle) return { ok: false, message: 'A new playlist needs a title.' };
+    if (playlistTitle.length > 150) {
+      return { ok: false, message: 'Playlist titles are limited to 150 characters.' };
+    }
+    if (!['private', 'unlisted', 'public'].includes(playlistPrivacyStatus)) {
+      return { ok: false, message: 'Choose a valid playlist privacy setting.' };
+    }
+  }
+  if (playlistMode === 'existing' && !/^[A-Za-z0-9_-]{8,64}$/.test(playlistId)) {
+    return { ok: false, message: 'Enter a valid YouTube playlist ID.' };
+  }
+  if (!['youtube', 'creativeCommon'].includes(license)) {
+    return { ok: false, message: 'YouTube license must be standard or Creative Commons.' };
+  }
+  const localizations: Record<string, { title: string; description: string }> = {};
+  if (localizationLanguage) {
+    if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(localizationLanguage)) {
+      return { ok: false, message: 'Localization language must be a language code such as hi or en-US.' };
+    }
+    if (localizedTitle || localizedDescription) {
+      localizations[localizationLanguage] = {
+        title: localizedTitle || title,
+        description: localizedDescription || description,
+      };
+    }
+  }
+  if (Object.keys(localizations).length > 0 && !defaultLanguage) {
+    return { ok: false, message: 'Set a default language when adding localized metadata.' };
+  }
 
   let mediaAssetIds: string[] = [];
   try {
-    mediaAssetIds = await storeFormVideo(formData);
+    const videoAssetIds = await storeFormVideo(formData);
+    const thumbnailAssetIds = await storeFormThumbnail(formData);
+    mediaAssetIds = [...videoAssetIds, ...thumbnailAssetIds];
   } catch (error) {
     return failure(error);
   }
@@ -330,6 +742,20 @@ export async function publishYouTube(formData: FormData): Promise<PublishResult>
       privacyStatus,
       categoryId,
       selfDeclaredMadeForKids: madeForKids,
+      tags,
+      playlistMode,
+      playlistTitle,
+      playlistPrivacyStatus,
+      playlistId,
+      paidPromotion,
+      containsSyntheticMedia,
+      publishAt: publishAt ?? '',
+      license,
+      embeddable,
+      publicStatsViewable,
+      defaultLanguage,
+      defaultAudioLanguage,
+      localizations,
     },
     mediaAssetIds,
     hasVideo: true,

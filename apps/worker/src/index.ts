@@ -3,10 +3,18 @@ import {
   applyEvent,
   applyPostEvent,
   AuthExpired,
+  PlatformLimitation,
+  ProviderUnavailable,
+  ValidationFailed,
   buildEvent,
   claimDueDeliveries,
   claimDueLegs,
   claimNextEvent,
+  claimWhatsAppSendJob,
+  completeWhatsAppSendJob,
+  failWhatsAppSendJob,
+  sweepWhatsAppQueuedJobs,
+  whatsappConversationWindow,
   closeQueues,
   config,
   db,
@@ -98,6 +106,113 @@ registerHandler(QUEUE_NAMES.applyEvent, async (payload, attempt) => {
   }
 });
 
+// ─────────────────────────── messages.send ─────────────────────────────
+
+registerHandler(QUEUE_NAMES.sendMessage, async (payload) => {
+  const jobId = String(payload['jobId'] ?? payload['id'] ?? '');
+  if (!jobId) return;
+
+  const job = await claimWhatsAppSendJob(jobId);
+  if (!job) return; // already claimed/processed; safe no-op
+
+  const fail = async (
+    state: 'failed' | 'outcome_unknown',
+    code: string,
+    message: string
+  ): Promise<void> => {
+    await failWhatsAppSendJob({
+      jobId: job.jobId,
+      messageId: job.messageId,
+      accountId: job.accountId,
+      state,
+      code,
+      message,
+    }).catch((error: unknown) => {
+      log(`whatsapp job ${job.jobId} settle failed: ${msg(error)}`);
+    });
+  };
+
+  if (job.accountStatus !== 'active') {
+    await fail('failed', 'account_not_connected', 'This WhatsApp account is not active.');
+    return;
+  }
+
+  const type = job.payload.type ?? 'text';
+  if (type !== 'template') {
+    const window = await whatsappConversationWindow(job.conversationId);
+    if (!window.withinWindow) {
+      await fail(
+        'failed',
+        'customer_window_closed',
+        'Outside WhatsApp’s 24-hour customer service window.'
+      );
+      return;
+    }
+  }
+
+  try {
+    const adapter = resolve('whatsapp');
+    if (!adapter.inbox?.send) {
+      await fail('failed', 'not_implemented', 'WhatsApp inbox sending is not available.');
+      return;
+    }
+
+    const credential = await readCredential(job.accountId);
+    const sent = await adapter.inbox.send(
+      {
+        id: job.accountId,
+        platform: 'whatsapp',
+        platformAccountRef: job.platformAccountRef,
+      },
+      {
+        token: credential.token,
+        refreshToken: credential.refreshToken,
+        accountRef: credential.accountRef,
+        expiresAt: credential.expiresAt,
+        extra: credential.extra,
+      },
+      { ref: job.recipient },
+      {
+        text: job.payload.text ?? '',
+        type: job.payload.type,
+        template: job.payload.template,
+        media: job.payload.media,
+        interactive: job.payload.interactive,
+        replyTo: job.payload.replyTo,
+      },
+      job.jobId
+    );
+
+    await completeWhatsAppSendJob({
+      jobId: job.jobId,
+      messageId: job.messageId,
+      accountId: job.accountId,
+      providerMessageRef: sent.ref,
+      providerResponse: { status: sent.status },
+    });
+    log(`whatsapp ${job.messageId} accepted (${sent.ref})`);
+  } catch (error) {
+    const message = msg(error);
+    if (error instanceof AuthExpired) {
+      await fail('failed', 'auth_expired', message);
+    } else if (error instanceof ValidationFailed) {
+      await fail('failed', 'validation_failed', message);
+    } else if (error instanceof PlatformLimitation) {
+      await fail('failed', 'platform_limitation', message);
+    } else if (error instanceof ProviderUnavailable) {
+      const rateLimited = /rate limit|quota/i.test(message);
+      await fail(
+        rateLimited ? 'failed' : 'outcome_unknown',
+        rateLimited ? 'rate_limited' : 'provider_unavailable',
+        message
+      );
+    } else {
+      await fail('outcome_unknown', 'send_outcome_unknown', message);
+    }
+    log(`whatsapp ${job.messageId} failed: ${message}`);
+  }
+});
+
 // ─────────────────────────── posts.dispatch ────────────────────────────
 
 registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
@@ -185,7 +300,11 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
             content: leg.content ?? undefined,
             options: {
               ...leg.options,
-              visibility: leg.visibility ?? undefined,
+              visibility:
+                leg.visibility ??
+                (typeof leg.options?.visibility === 'string'
+                  ? leg.options.visibility
+                  : undefined),
               accountRef: leg.accountRef,
               chatId,
             },
@@ -987,6 +1106,16 @@ async function main(): Promise<void> {
 
   const timers = [
     setInterval(() => void sweep().catch((e) => log(`sweep: ${msg(e)}`)), 5_000),
+    // Durable WhatsApp jobs: a Redis failure must never strand a queued send.
+    setInterval(
+      () =>
+        void sweepWhatsAppQueuedJobs()
+          .then((count) => {
+            if (count > 0) log(`whatsapp sweep: ${count} queued job(s)`);
+          })
+          .catch((e) => log(`whatsapp sweep: ${msg(e)}`)),
+      15_000
+    ),
     setInterval(
       () => void enqueue(QUEUE_NAMES.housekeeping, `hk:${Date.now()}`).catch(() => undefined),
       60 * 60 * 1000

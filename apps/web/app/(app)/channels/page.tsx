@@ -6,8 +6,12 @@ import {
   listImessageConnections,
   listImessageContacts,
   listTelegramConnections,
+  listWhatsAppAccounts,
+  listWhatsAppTemplates,
   lineWebhookUrl,
   publicBaseUrl,
+  whatsappConfigured,
+  whatsappWebhookUrl,
 } from '@relay/core';
 import { requireSession } from '@/lib/session';
 import type { ConnectionView } from './telegram-panel';
@@ -15,7 +19,10 @@ import type { ImessageConnectionView } from './imessage-panel';
 import type { LinkedInAccountView } from './linkedin-panel';
 import type { BlueskyAccountView } from './bluesky-panel';
 import type { YoutubeAccountView } from './youtube-panel';
+import type { BloggerAccountView } from './blogger-panel';
+import type { MastodonAccountView } from './mastodon-panel';
 import type { LineAccountView } from './line-panel';
+import type { WhatsAppAccountView } from './whatsapp-panel';
 import { ChannelsBoard } from './channels-board';
 
 export const dynamic = 'force-dynamic';
@@ -36,12 +43,14 @@ export default async function ChannelsPage({
     slack?: string;
     discord?: string;
     youtube?: string;
+    blogger?: string;
+    mastodon?: string;
     reason?: string;
     accountId?: string;
   }>;
 }) {
   const session = await requireSession();
-  const { linkedin, slack, discord, youtube, reason } = await searchParams;
+  const { linkedin, slack, discord, youtube, blogger, mastodon, reason } = await searchParams;
 
   // Disconnected rows must be listed too: their bot id stays reserved, so this
   // page is the only place a reconnect can be offered.
@@ -193,6 +202,35 @@ export default async function ChannelsPage({
       needsReconnect: account.needsReconnect,
     }));
 
+  const bloggerAccounts: BloggerAccountView[] = accounts
+    .filter(
+      (account) =>
+        account.platform === 'blogger' &&
+        !(account.platformAccountRef.startsWith('google:') && account.status === 'disconnected')
+    )
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      blogId: account.platformAccountRef,
+      blogUrl: account.username,
+      needsReconnect: account.needsReconnect,
+      pending: account.platformAccountRef.startsWith('google:'),
+    }));
+
+  const mastodonAccounts: MastodonAccountView[] = accounts
+    .filter((account) => account.platform === 'mastodon')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      username: account.username,
+      instanceOrigin: account.platformAccountRef.includes('|')
+        ? account.platformAccountRef.slice(0, account.platformAccountRef.indexOf('|'))
+        : '',
+      status: account.status,
+      needsReconnect: account.needsReconnect,
+    }));
+
   const lineAccounts: LineAccountView[] = accounts
     .filter((account) => account.platform === 'line')
     .map((account) => ({
@@ -205,10 +243,34 @@ export default async function ChannelsPage({
       webhookVerifiedAt: account.webhookVerifiedAt,
     }));
 
-  const [slackApp, discordApp, youtubeApp] = await Promise.all([
+  const waConfigured = whatsappConfigured();
+  const waWebhookUrl = whatsappWebhookUrl();
+  const waBase = session.profileId
+    ? await listWhatsAppAccounts(session.scope, session.profileId)
+    : [];
+  const whatsappAccounts: WhatsAppAccountView[] = await Promise.all(
+    waBase.map(async (account) => ({
+      ...account,
+      webhookUrl: waWebhookUrl,
+      templates:
+        account.status === 'active'
+          ? (await listWhatsAppTemplates(session.scope, account.id).catch(() => [])).map(
+              (template) => ({
+                name: template.name,
+                language: template.language,
+                category: template.category,
+                status: template.status,
+              })
+            )
+          : [],
+    }))
+  );
+
+  const [slackApp, discordApp, youtubeApp, bloggerApp] = await Promise.all([
     getOAuthApp(session.scope.tenantId, 'slack'),
     getOAuthApp(session.scope.tenantId, 'discord'),
     getOAuthApp(session.scope.tenantId, 'youtube'),
+    getOAuthApp(session.scope.tenantId, 'blogger'),
   ]);
 
   const slackConfigured =
@@ -236,6 +298,14 @@ export default async function ChannelsPage({
         process.env.YOUTUBE_REDIRECT_URI
     );
 
+  const bloggerConfigured =
+    Boolean(bloggerApp) ||
+    Boolean(
+      process.env.BLOGGER_CLIENT_ID &&
+        process.env.BLOGGER_CLIENT_SECRET &&
+        process.env.BLOGGER_REDIRECT_URI
+    );
+
   const appUrl = process.env.APP_URL ?? '';
   const baseUrl = appUrl.replace(/\/$/, '');
   const suggestedRedirect = appUrl.startsWith('https://')
@@ -249,6 +319,9 @@ export default async function ChannelsPage({
     : '';
   const youtubeRedirect = appUrl.startsWith('https://')
     ? `${baseUrl}/api/v1/connect/youtube/callback`
+    : '';
+  const bloggerRedirect = appUrl.startsWith('https://')
+    ? `${baseUrl}/api/v1/connect/blogger/callback`
     : '';
 
   // Slack events are received by the ingress, not the web app.
@@ -266,7 +339,10 @@ export default async function ChannelsPage({
           discordAccounts.length === 0 &&
           blueskyAccounts.length === 0 &&
           youtubeAccounts.length === 0 &&
-          lineAccounts.length === 0
+          bloggerAccounts.length === 0 &&
+          mastodonAccounts.length === 0 &&
+          lineAccounts.length === 0 &&
+          whatsappAccounts.length === 0
             ? 'Nothing connected yet'
             : [
                 live.length > 0
@@ -282,7 +358,10 @@ export default async function ChannelsPage({
                 discordAccounts.length > 0 ? `Discord ${discordAccounts.length}` : null,
                 blueskyAccounts.length > 0 ? `Bluesky ${blueskyAccounts.length}` : null,
                 youtubeAccounts.length > 0 ? `YouTube ${youtubeAccounts.length}` : null,
+                bloggerAccounts.length > 0 ? `Blogger ${bloggerAccounts.length}` : null,
+                mastodonAccounts.length > 0 ? `Mastodon ${mastodonAccounts.length}` : null,
                 lineAccounts.length > 0 ? `LINE ${lineAccounts.length}` : null,
+                whatsappAccounts.length > 0 ? `WhatsApp ${whatsappAccounts.length}` : null,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -346,6 +425,34 @@ export default async function ChannelsPage({
         </div>
       ) : null}
 
+      {blogger === 'pick' ? (
+        <div className="note info" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Google connected. Choose which Blogger blog to activate in the Blogger panel.</span>
+        </div>
+      ) : null}
+      {blogger === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            Blogger connection failed ({reason ?? 'unknown'}). Nothing was saved — check the Google
+            OAuth client, Blogger API and test-user access.
+          </span>
+        </div>
+      ) : null}
+
+      {mastodon === 'connected' ? (
+        <div className="note ok" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Mastodon connected. You can publish from Publish → Mastodon.</span>
+        </div>
+      ) : null}
+      {mastodon === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            Mastodon connection failed ({reason ?? 'unknown'}). Nothing was saved — check the
+            instance domain and try again.
+          </span>
+        </div>
+      ) : null}
+
       <ChannelsBoard
         telegram={channels}
         imessage={imessage}
@@ -380,7 +487,21 @@ export default async function ChannelsPage({
           redirectUri: youtubeApp?.redirectUri,
         }}
         youtubeRedirect={youtubeRedirect}
+        blogger={bloggerAccounts}
+        bloggerApp={{
+          configured: bloggerConfigured,
+          clientId: bloggerApp?.clientId,
+          redirectUri: bloggerApp?.redirectUri,
+        }}
+        bloggerRedirect={bloggerRedirect}
+        mastodon={mastodonAccounts}
+        initialOpen={
+          blogger === 'pick' ? 'blogger' : mastodon === 'error' ? 'mastodon' : null
+        }
         line={lineAccounts}
+        whatsapp={whatsappAccounts}
+        whatsappConfigured={waConfigured}
+        whatsappWebhookUrl={waWebhookUrl}
       />
     </div>
   );

@@ -13,6 +13,13 @@ import {
   type YoutubeAppView,
 } from './youtube-panel';
 import { LinePanel, type LineAccountView } from './line-panel';
+import { WhatsAppPanel, type WhatsAppAccountView } from './whatsapp-panel';
+import {
+  BloggerPanel,
+  type BloggerAccountView,
+  type BloggerAppView,
+} from './blogger-panel';
+import { MastodonPanel, type MastodonAccountView } from './mastodon-panel';
 
 /**
  * Channels board.
@@ -30,7 +37,10 @@ type ChannelKey =
   | 'discord'
   | 'bluesky'
   | 'youtube'
-  | 'line';
+  | 'blogger'
+  | 'mastodon'
+  | 'line'
+  | 'whatsapp';
 
 interface Tone {
   label: string;
@@ -105,7 +115,10 @@ const MARKS: Record<ChannelKey, CSSProperties> = {
   discord: { background: 'linear-gradient(135deg, #5865f2, #4752c4)' },
   bluesky: { background: 'linear-gradient(135deg, #2f9bff, #0085ff)' },
   youtube: { background: 'linear-gradient(135deg, #ff3333, #cc0000)' },
+  blogger: { background: 'linear-gradient(135deg, #f57c00, #e65100)' },
+  mastodon: { background: 'linear-gradient(135deg, #6364ff, #563acc)' },
   line: { background: 'linear-gradient(135deg, #06c755, #06a34a)' },
+  whatsapp: { background: 'linear-gradient(135deg, #25d366, #128c7e)' },
 };
 
 const MARK_LABEL: Record<ChannelKey, string> = {
@@ -116,7 +129,10 @@ const MARK_LABEL: Record<ChannelKey, string> = {
   discord: 'DC',
   bluesky: 'BS',
   youtube: 'YT',
+  blogger: 'BG',
+  mastodon: 'MA',
   line: 'LN',
+  whatsapp: 'WA',
 };
 
 export function ChannelsBoard({
@@ -136,7 +152,15 @@ export function ChannelsBoard({
   youtube,
   youtubeApp,
   youtubeRedirect,
+  blogger,
+  bloggerApp,
+  bloggerRedirect,
+  mastodon,
+  initialOpen,
   line,
+  whatsapp,
+  whatsappConfigured,
+  whatsappWebhookUrl,
 }: {
   telegram: ConnectionView[];
   imessage: ImessageConnectionView[];
@@ -154,9 +178,17 @@ export function ChannelsBoard({
   youtube: YoutubeAccountView[];
   youtubeApp: YoutubeAppView;
   youtubeRedirect: string;
+  blogger: BloggerAccountView[];
+  bloggerApp: BloggerAppView;
+  bloggerRedirect: string;
+  mastodon: MastodonAccountView[];
+  initialOpen?: ChannelKey | null;
   line: LineAccountView[];
+  whatsapp: WhatsAppAccountView[];
+  whatsappConfigured: boolean;
+  whatsappWebhookUrl: string;
 }) {
-  const [open, setOpen] = useState<ChannelKey | null>(null);
+  const [open, setOpen] = useState<ChannelKey | null>(initialOpen ?? null);
 
   useEffect(() => {
     if (!open) return;
@@ -245,6 +277,25 @@ export function ChannelsBoard({
           ? { label: 'ready to connect', tone: 'info' }
           : { label: 'app not configured', tone: 'warn' };
 
+  const bgActive = blogger.filter((account) => account.status === 'active' && !account.pending).length;
+  const bgPending = blogger.some((account) => account.pending);
+  const bgStatus: Tone =
+    bgActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : blogger.length > 0
+        ? { label: 'choose a blog', tone: 'warn' }
+        : bloggerApp.configured
+          ? { label: 'ready to connect', tone: 'info' }
+          : { label: 'app not configured', tone: 'warn' };
+
+  const maActive = mastodon.filter((account) => account.status === 'active').length;
+  const maStatus: Tone =
+    maActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : mastodon.length > 0
+        ? { label: 'needs reconnect', tone: 'warn' }
+        : { label: 'ready to connect', tone: 'info' };
+
   const lineActive = line.filter((account) => account.status === 'active').length;
   const lineVerified = line.filter((account) => account.webhookVerifiedAt).length;
   const lineStatus: Tone =
@@ -254,6 +305,17 @@ export function ChannelsBoard({
         ? { label: 'needs reconnect', tone: 'warn' }
         : { label: 'ready to connect', tone: 'info' };
 
+  const waActive = whatsapp.filter((account) => account.status === 'active').length;
+  const waWebhook = whatsapp.filter((account) => account.lastWebhookAt).length;
+  const waStatus: Tone =
+    waActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : whatsapp.length > 0
+        ? { label: 'needs reconnect', tone: 'warn' }
+        : whatsappConfigured
+          ? { label: 'ready to connect', tone: 'info' }
+          : { label: 'not configured', tone: 'warn' };
+
   const panels: Record<ChannelKey, { name: string; subtitle: string; status: Tone }> = {
     telegram: { name: 'Telegram', subtitle: 'Bots & group chats', status: tgStatus },
     imessage: { name: 'iMessage', subtitle: 'LoopMessage sandbox', status: imStatus },
@@ -262,7 +324,14 @@ export function ChannelsBoard({
     discord: { name: 'Discord', subtitle: 'Channel publishing', status: dcStatus },
     bluesky: { name: 'Bluesky', subtitle: 'Publishing & DMs', status: bsStatus },
     youtube: { name: 'YouTube', subtitle: 'Video publishing', status: ytStatus },
+    blogger: { name: 'Blogger', subtitle: 'Article publishing', status: bgStatus },
+    mastodon: { name: 'Mastodon', subtitle: 'Instance publishing', status: maStatus },
     line: { name: 'LINE', subtitle: 'Messaging API · text only', status: lineStatus },
+    whatsapp: {
+      name: 'WhatsApp',
+      subtitle: 'Business Cloud API · inbox only',
+      status: waStatus,
+    },
   };
 
   return (
@@ -416,6 +485,50 @@ export function ChannelsBoard({
         />
 
         <Tile
+          mark="BG"
+          markStyle={MARKS.blogger}
+          name="Blogger"
+          subtitle="Article publishing"
+          status={bgStatus}
+          description={
+            bgPending
+              ? 'Google connected. Choose which blog to activate in this panel.'
+              : bgActive > 0
+                ? `Publishing to ${plural(bgActive, 'Blogger blog')}.`
+                : blogger.length > 0
+                  ? 'Reconnect the Google account to restore Blogger.'
+                  : 'Connect a Google account and choose a Blogger blog.'
+          }
+          stats={[
+            ['Blogs', String(bgActive)],
+            ['Active', String(bgActive)],
+            ['App', bloggerApp.configured ? 'configured' : 'not configured'],
+          ]}
+          onOpen={() => setOpen('blogger')}
+        />
+
+        <Tile
+          mark="MA"
+          markStyle={MARKS.mastodon}
+          name="Mastodon"
+          subtitle="Instance publishing"
+          status={maStatus}
+          description={
+            maActive > 0
+              ? `Publishing to ${plural(maActive, 'Mastodon account')}.`
+              : mastodon.length > 0
+                ? 'Reconnect the Mastodon account to restore publishing.'
+                : 'Connect a Mastodon account by entering its instance domain.'
+          }
+          stats={[
+            ['Accounts', String(mastodon.length)],
+            ['Active', String(maActive)],
+            ['Mode', 'OAuth'],
+          ]}
+          onOpen={() => setOpen('mastodon')}
+        />
+
+        <Tile
           mark="LN"
           markStyle={MARKS.line}
           name="LINE"
@@ -436,6 +549,29 @@ export function ChannelsBoard({
             ['Mode', 'Text only'],
           ]}
           onOpen={() => setOpen('line')}
+        />
+
+        <Tile
+          mark="WA"
+          markStyle={MARKS.whatsapp}
+          name="WhatsApp"
+          subtitle="Business Cloud API · inbox only"
+          status={waStatus}
+          description={
+            waActive > 0
+              ? `Relaying WhatsApp conversations. ${waWebhook} of ${waActive} account${waActive === 1 ? '' : 's'} have received a signed webhook.`
+              : whatsapp.length > 0
+                ? 'Reconnect or validate the Meta access token to restore it.'
+                : whatsappConfigured
+                  ? 'Connect a WhatsApp Business sender with WABA, Phone Number ID and token.'
+                  : 'Not configured — add Meta app credentials to .env.'
+          }
+          stats={[
+            ['Accounts', String(whatsapp.length)],
+            ['Active', String(waActive)],
+            ['Webhook', waWebhook > 0 ? 'verified' : waActive > 0 ? 'awaiting' : '—'],
+          ]}
+          onOpen={() => setOpen('whatsapp')}
         />
       </div>
 
@@ -505,7 +641,22 @@ export function ChannelsBoard({
                   suggestedRedirect={youtubeRedirect}
                 />
               ) : null}
+              {open === 'blogger' ? (
+                <BloggerPanel
+                  accounts={blogger}
+                  app={bloggerApp}
+                  suggestedRedirect={bloggerRedirect}
+                />
+              ) : null}
+              {open === 'mastodon' ? <MastodonPanel accounts={mastodon} /> : null}
               {open === 'line' ? <LinePanel accounts={line} /> : null}
+              {open === 'whatsapp' ? (
+                <WhatsAppPanel
+                  accounts={whatsapp}
+                  configured={whatsappConfigured}
+                  webhookUrl={whatsappWebhookUrl}
+                />
+              ) : null}
             </div>
           </div>
         </div>

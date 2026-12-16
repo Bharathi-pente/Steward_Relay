@@ -114,7 +114,7 @@ npm run dev:worker   # queues, apply, dispatch, delivery`}</Code>
           Relay also reads <Mono>.public-url</Mono> on every use, and{' '}
           <Mono>npm run tunnel:ingress</Mono> writes the current quick-tunnel hostname there.
         </p>
-        <Code title="Two tunnels, two jobs">{`# webhooks (Telegram / iMessage / LINE) → ingress :4000
+        <Code title="Two tunnels, two jobs">{`# webhooks (Telegram / iMessage / LINE / WhatsApp) → ingress :4000
 npm run tunnel:ingress
 
 # LinkedIn OAuth callback → web app :3000
@@ -135,6 +135,10 @@ cloudflared tunnel --url http://localhost:3000`}</Code>
           </li>
           <li>
             <Link href="/docs/line">LINE</Link> — Official Account Messaging API, text-only inbox.
+          </li>
+          <li>
+            <Link href="/docs/whatsapp">WhatsApp</Link> — Meta Business Cloud API, live inbox and
+            templates.
           </li>
           <li>
             <Link href="/docs/linkedin">LinkedIn</Link> — publishing only.

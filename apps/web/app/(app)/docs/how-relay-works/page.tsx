@@ -154,7 +154,7 @@ export default function HowRelayWorksPage() {
             {
               label: 'Inbound — platform → Relay → you',
               items: [
-                { title: 'Channels', sub: 'Telegram · Slack · Discord · iMessage · LINE', tone: 'primary' },
+                { title: 'Channels', sub: 'Telegram · Slack · Discord · iMessage · LINE · WhatsApp', tone: 'primary' },
                 { title: 'Ingress / poll', sub: 'verify · dedupe · 2xx', tone: 'primary' },
                 { title: 'webhook_events', sub: 'Postgres + Redis queue' },
                 { title: 'Worker apply', sub: 'parse → upsert' },
@@ -294,6 +294,42 @@ export default function HowRelayWorksPage() {
             },
           ]}
           caption="LINE is messaging-only: direct text messages arrive over a signed webhook and replies use the push API. It has no Publish target in this version."
+        />
+
+        <SubHead>WhatsApp</SubHead>
+        <Flow
+          rows={[
+            {
+              label: 'Connect',
+              items: [
+                { title: 'Meta Developer', sub: 'WABA · phone · token', tone: 'primary' },
+                { title: 'Channels → WhatsApp', sub: 'Graph validate assets' },
+                { title: 'account + vault', sub: 'sealed token' },
+                { title: 'Subscribe WABA', sub: 'subscribed_apps' },
+              ],
+            },
+            {
+              label: 'Inbound',
+              items: [
+                { title: 'WhatsApp user', sub: 'message / status', tone: 'primary' },
+                { title: 'Meta webhook', sub: 'X-Hub-Signature-256' },
+                { title: 'Ingress', sub: 'raw verify · per-event' },
+                { title: 'webhook_events', sub: 'dedupe by wamid/status' },
+                { title: 'Worker apply', sub: 'window · status history' },
+                { title: 'Inbox + events', sub: 'message.received', tone: 'ok' },
+              ],
+            },
+            {
+              label: 'Send',
+              items: [
+                { title: 'Inbox / API', sub: '24h window · templates' },
+                { title: 'WhatsApp job', sub: 'queued · idempotent' },
+                { title: 'Worker', sub: 'recheck · Graph messages' },
+                { title: 'wamid + status', sub: 'accepted, not delivered', tone: 'ok' },
+              ],
+            },
+          ]}
+          caption="WhatsApp is a live inbox connector: raw-signed webhooks, durable send jobs, 24-hour window enforcement, approved templates, and monotonic status history."
         />
 
         <SubHead>Slack</SubHead>

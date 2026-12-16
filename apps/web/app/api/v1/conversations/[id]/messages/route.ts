@@ -1,5 +1,11 @@
 import { NextRequest } from 'next/server';
-import { clearUnread, getConversation, listMessages } from '@relay/core';
+import {
+  clearUnread,
+  createWhatsAppOutboundMessage,
+  getConversation,
+  listMessages,
+  whatsappConfigured,
+} from '@relay/core';
 import { handler, requestId } from '@/lib/api-handler';
 import { sendConversationMessage } from '@/lib/send-message';
 
@@ -27,8 +33,53 @@ export async function POST(
 
   return handler(
     async (req, scope) => {
-      const body = (await req.json()) as { text?: string };
+      const body = (await req.json()) as {
+        text?: string;
+        template?: { name: string; language: string; components?: unknown[] };
+        type?: 'text' | 'template';
+      };
       const text = (body.text ?? '').trim();
+      const conversation = await getConversation(scope, id);
+      const idempotencyKey = req.headers.get('idempotency-key') ?? `auto_${requestId()}`;
+
+      if (conversation.platform === 'whatsapp') {
+        if (!whatsappConfigured()) {
+          throw Object.assign(
+            new Error('WhatsApp is not configured. Add the Meta app configuration first.'),
+            { status: 409, code: 'whatsapp_not_configured' }
+          );
+        }
+        const isTemplate = body.type === 'template' || Boolean(body.template);
+        if (!text && !isTemplate) {
+          throw Object.assign(new Error('Message text or a template is required.'), {
+            status: 400,
+            code: 'validation',
+          });
+        }
+        const created = await createWhatsAppOutboundMessage({
+          scope,
+          accountId: conversation.accountId,
+          conversationId: id,
+          payload: isTemplate
+            ? { type: 'template', template: body.template }
+            : { type: 'text', text },
+          idempotencyKey,
+        });
+        return Response.json(
+          {
+            data: {
+              id: created.messageId,
+              platform: 'whatsapp',
+              conversationId: created.conversationId,
+              direction: 'outbound',
+              status: created.status,
+              jobId: created.jobId,
+              duplicate: created.duplicate ?? false,
+            },
+          },
+          { status: 202 }
+        );
+      }
 
       if (!text) {
         throw Object.assign(new Error('Message text is required.'), {
@@ -36,9 +87,6 @@ export async function POST(
           code: 'validation',
         });
       }
-
-      const conversation = await getConversation(scope, id);
-      const idempotencyKey = req.headers.get('idempotency-key') ?? `auto_${requestId()}`;
 
       return sendConversationMessage({ scope, conversation, text, idempotencyKey });
     },

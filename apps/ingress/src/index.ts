@@ -14,6 +14,7 @@ import {
 import { handleTelegramWebhook } from './telegram-webhook';
 import { handleImessageWebhook } from './imessage-webhook';
 import { handleLineWebhook } from './line-webhook';
+import { handleWhatsAppWebhook } from './whatsapp-webhook';
 
 /**
  * Ingress does exactly one thing: verify, dedupe, enqueue, acknowledge.
@@ -238,23 +239,40 @@ app.post('/api/webhooks/slack', rawBody, (req, res) => {
 });
 
 app.get('/api/webhooks/whatsapp', (req, res) => {
-  // Meta's verification handshake. Answered only with the right token.
+  // Meta's verification handshake: exact raw text challenge, no JSON wrapper.
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
+  const expected = config.WHATSAPP_VERIFY_TOKEN;
 
-  if (mode === 'subscribe' && config.WHATSAPP_VERIFY_TOKEN && token === config.WHATSAPP_VERIFY_TOKEN) {
-    res.status(200).send(String(challenge ?? ''));
+  if (
+    mode === 'subscribe' &&
+    typeof expected === 'string' &&
+    expected.length > 0 &&
+    typeof token === 'string' &&
+    typeof challenge === 'string' &&
+    challenge.length > 0 &&
+    token === expected
+  ) {
+    res.status(200).type('text/plain').send(challenge);
     return;
   }
   res.status(403).json({ error: 'verification failed' });
 });
 
 app.post('/api/webhooks/whatsapp', rawBody, (req, res) => {
-  void handle(req, res, 'whatsapp', (rawBytes, headers) => {
-    const secret = config.WHATSAPP_APP_SECRET;
-    if (!secret) return false;
-    return verifyWhatsAppSignature(secret, rawBytes, headers['x-hub-signature-256'] as string);
+  if (tooLarge(req)) {
+    res.status(413).json({ error: 'payload too large' });
+    return;
+  }
+  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const signature = req.header('x-hub-signature-256');
+  void handleWhatsAppWebhook(raw, signature).then((result) => {
+    console.log(
+      `${new Date().toISOString()} [whatsapp] status=${result.status} ` +
+        `signature=${signature ? 'present' : 'missing'}`
+    );
+    res.status(result.status).json(result.body);
   });
 });
 

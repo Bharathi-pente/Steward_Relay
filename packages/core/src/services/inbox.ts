@@ -25,6 +25,8 @@ export interface Conversation {
   lastMessageAt: string;
   lastMessagePreview: string | null;
   unreadCount: number;
+  /** Latest inbound customer message timestamp (used for WhatsApp's 24h window). */
+  lastCustomerMessageAt?: string | null;
 }
 
 export interface Message {
@@ -38,6 +40,9 @@ export interface Message {
   platformMessageRef: string | null;
   errorMessage: string | null;
   sentAt: string;
+  messageType?: string | null;
+  content?: Record<string, unknown> | null;
+  replyToProviderId?: string | null;
 }
 
 interface ConversationRow {
@@ -51,6 +56,7 @@ interface ConversationRow {
   last_message_at: string;
   last_message_preview: string | null;
   unread_count: number;
+  last_customer_message_at?: string | null;
 }
 
 interface MessageRow {
@@ -64,6 +70,9 @@ interface MessageRow {
   platform_message_ref: string | null;
   error_message: string | null;
   sent_at: string;
+  message_type?: string | null;
+  content?: Record<string, unknown> | null;
+  reply_to_provider_id?: string | null;
 }
 
 function toConversation(r: ConversationRow): Conversation {
@@ -78,6 +87,7 @@ function toConversation(r: ConversationRow): Conversation {
     lastMessageAt: r.last_message_at,
     lastMessagePreview: r.last_message_preview,
     unreadCount: r.unread_count,
+    lastCustomerMessageAt: r.last_customer_message_at ?? null,
   };
 }
 
@@ -93,6 +103,9 @@ function toMessage(r: MessageRow): Message {
     platformMessageRef: r.platform_message_ref,
     errorMessage: r.error_message,
     sentAt: r.sent_at,
+    messageType: r.message_type ?? null,
+    content: r.content ?? null,
+    replyToProviderId: r.reply_to_provider_id ?? null,
   };
 }
 
@@ -119,23 +132,31 @@ export async function upsertConversation(input: {
   status?: string;
   lastMessageAt?: string;
   lastMessagePreview?: string | null;
+  lastCustomerMessageAt?: string | null;
 }): Promise<string> {
+  const lastCustomer = input.lastCustomerMessageAt ?? null;
   const result = await db.execute(sql`
     INSERT INTO conversations
       (account_id, profile_id, tenant_id, platform_thread_ref, participant, status,
-       last_message_at, last_message_preview, unread_count)
+       last_message_at, last_message_preview, unread_count, last_customer_message_at)
     VALUES (${input.accountId}, ${input.profileId}, ${input.tenantId}, ${input.platformThreadRef},
             ${JSON.stringify(input.participant ?? {})}::jsonb,
             ${input.status ?? 'active'},
             ${input.lastMessageAt ?? new Date().toISOString()},
             ${input.lastMessagePreview ?? null},
-            0)
+            0,
+            ${lastCustomer})
     ON CONFLICT (account_id, platform_thread_ref) DO UPDATE SET
       participant = CASE WHEN conversations.participant = '{}'::jsonb
                          THEN EXCLUDED.participant ELSE conversations.participant END,
       status = EXCLUDED.status,
       last_message_at = GREATEST(conversations.last_message_at, EXCLUDED.last_message_at),
       last_message_preview = COALESCE(EXCLUDED.last_message_preview, conversations.last_message_preview),
+      last_customer_message_at = CASE
+        WHEN ${lastCustomer}::timestamptz IS NULL THEN conversations.last_customer_message_at
+        WHEN conversations.last_customer_message_at IS NULL THEN ${lastCustomer}::timestamptz
+        ELSE GREATEST(conversations.last_customer_message_at, ${lastCustomer}::timestamptz)
+      END,
       updated_at = now()
     RETURNING id
   `);
@@ -160,17 +181,25 @@ export async function upsertMessage(input: {
   senderRef?: string | null;
   senderName?: string | null;
   sentAt?: string;
+  messageType?: string | null;
+  content?: Record<string, unknown> | null;
+  replyToProviderId?: string | null;
+  providerCreatedAt?: string | null;
 }): Promise<{ id: string; inserted: boolean }> {
+  const contentJson = input.content ? JSON.stringify(input.content) : null;
   const result = await db.execute(sql`
     INSERT INTO messages
       (conversation_id, account_id, profile_id, tenant_id, platform_message_ref,
-       direction, status, body, body_hash, attachments, sender_ref, sender_name, sent_at)
+       direction, status, body, body_hash, attachments, sender_ref, sender_name, sent_at,
+       message_type, content, reply_to_provider_id, provider_created_at)
     VALUES (${input.conversationId}, ${input.accountId}, ${input.profileId}, ${input.tenantId},
             ${input.platformMessageRef}, ${input.direction}, ${input.status},
             ${input.body ?? null}, ${bodyHash(input.body)}, 
             ${JSON.stringify(input.attachments ?? [])}::jsonb,
             ${input.senderRef ?? null}, ${input.senderName ?? null},
-            ${input.sentAt ?? new Date().toISOString()})
+            ${input.sentAt ?? new Date().toISOString()},
+            ${input.messageType ?? null}, ${contentJson}::jsonb,
+            ${input.replyToProviderId ?? null}, ${input.providerCreatedAt ?? null})
     ON CONFLICT (account_id, platform_message_ref)
       -- The unique index is partial, so its predicate must be repeated here or
       -- Postgres cannot infer which index the conflict target refers to.
@@ -181,6 +210,10 @@ export async function upsertMessage(input: {
       body_hash = COALESCE(EXCLUDED.body_hash, messages.body_hash),
       attachments = CASE WHEN EXCLUDED.attachments = '[]'::jsonb
                          THEN messages.attachments ELSE EXCLUDED.attachments END,
+      message_type = COALESCE(EXCLUDED.message_type, messages.message_type),
+      content = COALESCE(EXCLUDED.content, messages.content),
+      reply_to_provider_id = COALESCE(EXCLUDED.reply_to_provider_id, messages.reply_to_provider_id),
+      provider_created_at = COALESCE(EXCLUDED.provider_created_at, messages.provider_created_at),
       error_message = NULL,
       updated_at = now()
     RETURNING id, (xmax = 0) AS inserted
@@ -470,7 +503,8 @@ export async function listConversations(
 
   const result = await db.execute(sql`
     SELECT c.id, c.account_id, c.profile_id, a.platform, c.platform_thread_ref,
-           c.participant, c.status, c.last_message_at, c.last_message_preview, c.unread_count
+           c.participant, c.status, c.last_message_at, c.last_message_preview, c.unread_count,
+           c.last_customer_message_at
     FROM conversations c
     JOIN accounts a ON a.id = c.account_id
     WHERE c.profile_id = ${profileId} AND c.tenant_id = ${scope.tenantId}
@@ -487,7 +521,8 @@ export async function getConversation(
 ): Promise<Conversation> {
   const result = await db.execute(sql`
     SELECT c.id, c.account_id, c.profile_id, a.platform, c.platform_thread_ref,
-           c.participant, c.status, c.last_message_at, c.last_message_preview, c.unread_count
+           c.participant, c.status, c.last_message_at, c.last_message_preview, c.unread_count,
+           c.last_customer_message_at
     FROM conversations c
     JOIN accounts a ON a.id = c.account_id
     WHERE c.id = ${conversationId} AND c.tenant_id = ${scope.tenantId}
@@ -511,7 +546,8 @@ export async function listMessages(
 
   const result = await db.execute(sql`
     SELECT id, conversation_id, direction, status, body, attachments, sender_name,
-           platform_message_ref, error_message, sent_at
+           platform_message_ref, error_message, sent_at, message_type, content,
+           reply_to_provider_id
     FROM messages
     WHERE conversation_id = ${conversationId}
     ORDER BY sent_at ASC

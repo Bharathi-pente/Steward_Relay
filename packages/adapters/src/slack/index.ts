@@ -15,6 +15,7 @@ import {
   type PostDraft,
   type PostTarget,
   type RawConversation,
+  type ResolvedMedia,
   type SentMessage,
   type ValidationIssue,
 } from '../types';
@@ -33,7 +34,27 @@ import {
 const API = 'https://slack.com/api';
 const OAUTH = 'https://slack.com/oauth/v2';
 const DEFAULT_SCOPES =
-  'chat:write,channels:read,channels:history,app_mentions:read,im:history,im:write,users:read';
+  'chat:write,files:write,channels:read,channels:history,app_mentions:read,im:history,im:write,users:read';
+const MAX_IMAGES = 10;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
+
+function isSlackUploadUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === 'https:' && (host === 'slack.com' || host.endsWith('.slack.com'));
+  } catch {
+    return false;
+  }
+}
+
+function imageFilename(media: ResolvedMedia, index: number): string {
+  if (media.filename) return media.filename;
+  const contentType = (media.contentType ?? '').toLowerCase();
+  const ext = contentType === 'image/png' ? 'png' : contentType === 'image/gif' ? 'gif' : 'jpg';
+  return `relay-image-${index + 1}.${ext}`;
+}
 
 interface SlackEventBody {
   type: string;
@@ -92,6 +113,29 @@ async function call<T>(token: string, method: string, body?: unknown): Promise<T
   return payload as T;
 }
 
+async function callForm<T extends Record<string, unknown>>(
+  token: string,
+  method: string,
+  params: Record<string, string | number>
+): Promise<T> {
+  const body = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) body.set(key, String(value));
+
+  const response = await fetch(`${API}/${method}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/x-www-form-urlencoded; charset=utf-8',
+    },
+    body: body.toString(),
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  const payload = (await response.json()) as { ok: boolean; error?: string } & Record<string, unknown>;
+  if (!payload.ok) throw new Error(payload.error ?? `Slack ${method} failed`);
+  return payload as T;
+}
+
 export const slackAdapter: PlatformAdapter = {
   key: 'slack',
 
@@ -99,7 +143,7 @@ export const slackAdapter: PlatformAdapter = {
     publish: true,
     inbox: true,
     analytics: false,
-    media: { maxItems: 10, images: true, video: false, maxBytes: 20 * 1024 * 1024 },
+    media: { maxItems: MAX_IMAGES, images: true, video: false, maxBytes: MAX_IMAGE_BYTES },
     postTypes: ['text', 'image'],
     features: {
       typing: true,
@@ -222,15 +266,57 @@ export const slackAdapter: PlatformAdapter = {
 
     async execute(
       target: PostTarget,
-      _media,
+      media: ResolvedMedia[],
       cred: Credential
     ): Promise<PublishResult> {
       const text = target.content?.trim() ?? '';
-      if (!text) {
+      const images = (media ?? []).filter(
+        (item) =>
+          Boolean(item.bytes && item.bytes.length > 0) &&
+          (item.contentType ?? '').toLowerCase().startsWith('image/')
+      );
+
+      if (!text && images.length === 0) {
         return {
           status: 'pending',
           error: { code: 'validation_failed', message: 'Nothing to publish.' },
         };
+      }
+      if (text.length > 4000) {
+        return {
+          status: 'pending',
+          error: { code: 'platform_limitation', message: 'Slack messages are limited to 4000 characters.' },
+        };
+      }
+      if (images.length > MAX_IMAGES) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'platform_limitation',
+            message: `Slack supports up to ${MAX_IMAGES} images per post.`,
+          },
+        };
+      }
+      for (const image of images) {
+        const contentType = (image.contentType ?? '').toLowerCase();
+        if (!IMAGE_TYPES.has(contentType)) {
+          return {
+            status: 'pending',
+            error: {
+              code: 'platform_limitation',
+              message: 'Slack accepts JPEG, PNG or GIF images.',
+            },
+          };
+        }
+        if (!image.bytes || image.bytes.length > MAX_IMAGE_BYTES) {
+          return {
+            status: 'pending',
+            error: {
+              code: 'platform_limitation',
+              message: 'Slack images must be 20 MB or smaller.',
+            },
+          };
+        }
       }
 
       // Account ref is "<teamId>:<channelId>"; send to the channel half.
@@ -244,6 +330,99 @@ export const slackAdapter: PlatformAdapter = {
           status: 'pending',
           error: { code: 'not_connected', message: 'Select a Slack channel before publishing.' },
         };
+      }
+
+      if (images.length > 0) {
+        try {
+          const uploadedFiles: Array<{ id: string; title: string }> = [];
+          for (let index = 0; index < images.length; index += 1) {
+            const image = images[index]!;
+            const contentType = (image.contentType ?? '').toLowerCase();
+            const filename = imageFilename(image, index);
+            const init = await callForm<{ upload_url?: string; file_id?: string }>(
+              cred.token,
+              'files.getUploadURLExternal',
+              { filename, length: image.bytes!.length }
+            );
+            if (!init.upload_url || !init.file_id || !isSlackUploadUrl(init.upload_url)) {
+              return {
+                status: 'pending',
+                error: {
+                  code: 'provider_unavailable',
+                  message: 'Slack did not return a valid file upload URL.',
+                },
+              };
+            }
+
+            const upload = await fetch(init.upload_url, {
+              method: 'POST',
+              headers: { 'content-type': contentType },
+              body: new Uint8Array(image.bytes!),
+              redirect: 'error',
+              signal: AbortSignal.timeout(60_000),
+            });
+            if (upload.status !== 200) {
+              const detail = (await upload.text().catch(() => '')).slice(0, 300);
+              return {
+                status: 'pending',
+                error: {
+                  code: upload.status === 401 ? 'auth_expired' : 'provider_rejected',
+                  message: `Slack refused the file upload (${upload.status}). ${detail}`.trim(),
+                },
+              };
+            }
+            uploadedFiles.push({ id: init.file_id, title: filename });
+          }
+
+          const completed = await call<{ files?: Array<{ id?: string }> }>(
+            cred.token,
+            'files.completeUploadExternal',
+            {
+              channel_id: channel,
+              files: uploadedFiles,
+              ...(text ? { initial_comment: text } : {}),
+            }
+          );
+          const ref = completed.files?.[0]?.id ?? uploadedFiles[0]?.id ?? '';
+          if (!ref) {
+            return {
+              status: 'pending',
+              error: {
+                code: 'unknown_outcome',
+                message: 'Slack accepted the upload but returned no file id; verify before retrying.',
+              },
+            };
+          }
+          return { status: 'published', platformPostRef: ref };
+        } catch (error) {
+          const message = (error as Error).message ?? 'Slack file upload failed.';
+          if (message.includes('missing_scope')) {
+            return {
+              status: 'pending',
+              error: {
+                code: 'platform_limitation',
+                message:
+                  'Slack needs the files:write scope. Add it to the Slack app and reconnect Slack.',
+              },
+            };
+          }
+          if (/invalid_auth|token_expired|token_revoked|not_authed/.test(message)) {
+            return {
+              status: 'pending',
+              error: {
+                code: 'auth_expired',
+                message: 'Slack rejected the token. Reconnect the workspace.',
+              },
+            };
+          }
+          return {
+            status: 'pending',
+            error: {
+              code: 'provider_rejected',
+              message: `Slack refused the file upload: ${message}`,
+            },
+          };
+        }
       }
 
       let response: Response;

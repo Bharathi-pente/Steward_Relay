@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import {
+  createWhatsAppOutboundMessage,
   getAccount,
   getConversation,
   hashRequest,
@@ -7,6 +8,7 @@ import {
   readCredential,
   store,
   upsertConversation,
+  whatsappConfigured,
   type Conversation,
 } from '@relay/core';
 import {
@@ -27,6 +29,11 @@ interface SendBody {
   conversationId?: string;
   recipientId?: string;
   text?: string;
+  type?: 'text' | 'template' | 'image' | 'video' | 'audio' | 'document' | 'interactive';
+  template?: { name: string; language: string; components?: unknown[] };
+  media?: { id?: string; link?: string; caption?: string; filename?: string };
+  interactive?: Record<string, unknown>;
+  replyTo?: string;
 }
 
 function invalid(message: string, status = 400, code = 'validation'): Error {
@@ -72,7 +79,6 @@ export const POST = handler(
     const recipientId = body.recipientId ? String(body.recipientId).trim() : null;
 
     if (!accountId) throw invalid('accountId is required.');
-    if (!text) throw invalid('Message text is required.');
     if (!conversationId && !recipientId) {
       throw invalid('Provide conversationId or recipientId.');
     }
@@ -85,6 +91,55 @@ export const POST = handler(
         'not_connected'
       );
     }
+
+    if (account.platform === 'whatsapp') {
+      if (!whatsappConfigured()) {
+        throw invalid(
+          'WhatsApp is not configured. Add the Meta app configuration in .env first.',
+          409,
+          'whatsapp_not_configured'
+        );
+      }
+      const type = body.type ?? (body.template ? 'template' : 'text');
+      try {
+        const created = await createWhatsAppOutboundMessage({
+          scope,
+          accountId: account.id,
+          conversationId: conversationId ?? undefined,
+          recipientId: recipientId ?? undefined,
+          payload: {
+            type,
+            text: body.text,
+            template: body.template,
+            media: body.media,
+            interactive: body.interactive,
+            replyTo: body.replyTo,
+          },
+          idempotencyKey: idempotencyKey(request) ?? `auto_${requestId()}`,
+        });
+        return Response.json(
+          {
+            data: {
+              id: created.messageId,
+              platform: 'whatsapp',
+              conversationId: created.conversationId,
+              direction: 'outbound',
+              status: created.status,
+              jobId: created.jobId,
+              duplicate: created.duplicate ?? false,
+            },
+          },
+          { status: 202 }
+        );
+      } catch (error) {
+        if (error instanceof Error && typeof (error as { status?: number }).status === 'number') {
+          throw error;
+        }
+        throw providerFailure(error);
+      }
+    }
+
+    if (!text) throw invalid('Message text is required.');
 
     let conversation: Conversation;
 

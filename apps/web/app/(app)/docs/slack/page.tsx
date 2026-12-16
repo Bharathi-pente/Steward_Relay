@@ -36,8 +36,8 @@ export default function SlackDocsPage() {
             ['Signing secret', <Mono>SLACK_SIGNING_SECRET</Mono>, 'Only needed for the Events API; must match Slack Basic Information.'],
             [
               'Bot scopes',
-              <Mono>chat:write, channels:read, channels:history, app_mentions:read, im:history, im:write, users:read</Mono>,
-              'Add these in Slack → OAuth & Permissions → Bot Token Scopes.',
+              <Mono>chat:write, files:write, channels:read, channels:history, app_mentions:read, im:history, im:write, users:read</Mono>,
+              'Add these in Slack → OAuth & Permissions → Bot Token Scopes. files:write is required for image posts; reconnect Slack after adding it.',
             ],
             ['Events URL', <Mono>{'<public>/api/webhooks/slack'}</Mono>, 'Ingress URL; the web origin also proxies to the ingress.'],
             ['Account ref', <Mono>{'<teamId>:<channelId>'}</Mono>, 'One account per selected channel.'],

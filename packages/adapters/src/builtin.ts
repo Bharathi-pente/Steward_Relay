@@ -9,6 +9,8 @@ import { discordAdapter } from './discord/index';
 import { blueskyAdapter } from './bluesky/index';
 import { youtubeAdapter } from './youtube/index';
 import { lineAdapter } from './line/index';
+import { bloggerAdapter } from './blogger/index';
+import { mastodonAdapter } from './mastodon/index';
 
 /**
  * Registration is explicit. A channel that is not listed here cannot be
@@ -24,6 +26,8 @@ const ADAPTERS: PlatformAdapter[] = [
   blueskyAdapter,
   youtubeAdapter,
   lineAdapter,
+  bloggerAdapter,
+  mastodonAdapter,
 ];
 
 for (const adapter of ADAPTERS) register(adapter);
@@ -38,5 +42,7 @@ export {
   blueskyAdapter,
   youtubeAdapter,
   lineAdapter,
+  bloggerAdapter,
+  mastodonAdapter,
 };
 export { ADAPTERS as adapters };

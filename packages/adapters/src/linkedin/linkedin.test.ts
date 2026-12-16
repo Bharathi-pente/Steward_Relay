@@ -118,6 +118,120 @@ describe('publish', () => {
     expect(seen[0]).toContain('CONNECTIONS');
     expect(seen[0]).not.toContain('PUBLIC');
   });
+
+  it('publishes a multi-image post through the REST Images and Posts APIs', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url: String(url), init });
+        if (String(url).includes('/rest/images?action=initializeUpload')) {
+          const index = calls.filter((call) => call.url.includes('/rest/images?')).length;
+          return respond(
+            200,
+            { 'content-type': 'application/json' },
+            JSON.stringify({
+              value: {
+                uploadUrl: `https://www.linkedin.com/dms-uploads/img-${index}/upload`,
+                image: `urn:li:image:IMG${index}`,
+              },
+            })
+          );
+        }
+        if (String(url).includes('/dms-uploads/')) {
+          return respond(201);
+        }
+        return respond(201, { 'x-restli-id': 'urn:li:share:multi-1' });
+      })
+    );
+
+    const images = [
+      { url: '', contentType: 'image/png', bytes: Buffer.from([1, 2, 3]) },
+      { url: '', contentType: 'image/jpeg', bytes: Buffer.from([4, 5, 6]) },
+    ];
+    const result = await linkedinAdapter.publish!.execute(target, images, credential);
+
+    expect(result.status).toBe('published');
+    expect(result.platformPostRef).toBe('urn:li:share:multi-1');
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://api.linkedin.com/rest/images?action=initializeUpload',
+      'https://www.linkedin.com/dms-uploads/img-1/upload',
+      'https://api.linkedin.com/rest/images?action=initializeUpload',
+      'https://www.linkedin.com/dms-uploads/img-2/upload',
+      'https://api.linkedin.com/rest/posts',
+    ]);
+    const postCall = calls[4]!;
+    const headers = postCall.init.headers as Record<string, string>;
+    expect(headers['linkedin-version']).toBeTruthy();
+    expect(headers['x-restli-protocol-version']).toBe('2.0.0');
+    const body = JSON.parse(String(postCall.init.body));
+    expect(body.content.multiImage.images).toEqual([
+      { id: 'urn:li:image:IMG1' },
+      { id: 'urn:li:image:IMG2' },
+    ]);
+  });
+
+  it('publishes a PDF carousel as a LinkedIn document post', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url: String(url), init });
+        if (String(url).includes('/rest/documents?action=initializeUpload')) {
+          return respond(
+            200,
+            { 'content-type': 'application/json' },
+            JSON.stringify({
+              value: {
+                uploadUrl: 'https://www.linkedin.com/dms-uploads/doc/upload',
+                document: 'urn:li:document:DOC1',
+              },
+            })
+          );
+        }
+        if (String(url).includes('/dms-uploads/')) return respond(201);
+        return respond(201, { 'x-restli-id': 'urn:li:share:doc-1' });
+      })
+    );
+
+    const pdf = [{ url: '', contentType: 'application/pdf', bytes: Buffer.from('%PDF-1.4') }];
+    const result = await linkedinAdapter.publish!.execute(target, pdf, credential);
+
+    expect(result.status).toBe('published');
+    expect(result.platformPostRef).toBe('urn:li:share:doc-1');
+    const postCall = calls[2]!;
+    const body = JSON.parse(String(postCall.init.body));
+    expect(body.content.media).toEqual({ title: 'Document.pdf', id: 'urn:li:document:DOC1' });
+  });
+
+  it('rejects mixing images with a PDF carousel', async () => {
+    const result = await linkedinAdapter.publish!.execute(
+      target,
+      [
+        { url: '', contentType: 'image/png', bytes: Buffer.from([1]) },
+        { url: '', contentType: 'application/pdf', bytes: Buffer.from('%PDF') },
+      ],
+      credential
+    );
+
+    expect(result.status).toBe('pending');
+    expect(result.error?.code).toBe('validation_failed');
+  });
+
+  it('rejects more than 20 images', async () => {
+    const result = await linkedinAdapter.publish!.execute(
+      target,
+      Array.from({ length: 21 }, () => ({
+        url: '',
+        contentType: 'image/png',
+        bytes: Buffer.from([1]),
+      })),
+      credential
+    );
+
+    expect(result.status).toBe('pending');
+    expect(result.error?.code).toBe('platform_limitation');
+  });
 });
 
 describe('validate', () => {
@@ -137,8 +251,8 @@ describe('capabilities', () => {
   it('is a publishing channel with no inbox', () => {
     expect(linkedinAdapter.capabilities.publish).toBe(true);
     expect(linkedinAdapter.capabilities.inbox).toBe(false);
-    // One image per post; the upload flow is implemented.
-    expect(linkedinAdapter.capabilities.media.maxItems).toBe(1);
+    // Multi-image posts support up to 20 images; single-image remains supported.
+    expect(linkedinAdapter.capabilities.media.maxItems).toBe(20);
     expect(linkedinAdapter.capabilities.media.images).toBe(true);
     expect(linkedinAdapter.capabilities.postTypes).toContain('image');
   });

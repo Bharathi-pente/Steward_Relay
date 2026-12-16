@@ -128,7 +128,12 @@ export async function upsertAccount(input: {
  */
 export async function setAccountDestination(
   accountId: string,
-  input: { platformAccountRef: string; displayName?: string | null; status?: string }
+  input: {
+    platformAccountRef: string;
+    displayName?: string | null;
+    username?: string | null;
+    status?: string;
+  }
 ): Promise<Account> {
   const status = input.status ?? 'active';
 
@@ -150,6 +155,7 @@ export async function setAccountDestination(
     UPDATE accounts
     SET platform_account_ref = ${input.platformAccountRef},
         display_name = COALESCE(${input.displayName ?? null}, display_name),
+        username = COALESCE(${input.username ?? null}, username),
         status = ${status},
         can_post = ${status === 'active'},
         can_fetch = ${status === 'active'},
@@ -359,6 +365,7 @@ export interface PendingConnectAttempt {
   id: string;
   profileId: string;
   platform: string;
+  options: Record<string, unknown> | null;
   expiresAt: string;
   consumedAt: string | null;
 }
@@ -370,11 +377,12 @@ export async function findConnectAttemptByState(
     id: string;
     profile_id: string;
     platform: string;
+    options: Record<string, unknown> | null;
     expires_at: string;
     consumed_at: string | null;
   }>(
     await db.execute(sql`
-      SELECT id, profile_id, platform, expires_at, consumed_at
+      SELECT id, profile_id, platform, options, expires_at, consumed_at
       FROM connection_attempts
       WHERE state_token = ${stateHash}
       ORDER BY created_at DESC
@@ -388,6 +396,7 @@ export async function findConnectAttemptByState(
     id: found.id,
     profileId: found.profile_id,
     platform: found.platform,
+    options: found.options ?? null,
     expiresAt: found.expires_at,
     consumedAt: found.consumed_at,
   };

@@ -35,8 +35,11 @@ export default function EnvironmentDocsPage() {
             [<Mono>AUTH_SECRET</Mono>, 'random string', 'web', 'Session signing'],
             [<Mono>TELEGRAM_WEBHOOK_SECRET</Mono>, 'random string', 'ingress', 'Default Telegram secret token'],
             [<Mono>SLACK_SIGNING_SECRET</Mono>, 'random string', 'ingress', 'Slack request signing'],
-            [<Mono>WHATSAPP_APP_SECRET</Mono>, 'random string', 'ingress', 'WhatsApp signature'],
-            [<Mono>WHATSAPP_VERIFY_TOKEN</Mono>, 'random string', 'ingress', 'WhatsApp hub challenge'],
+            [<Mono>WHATSAPP_ENABLED</Mono>, 'true / false', 'web, ingress, worker', 'Rollout gate; false keeps WhatsApp disabled'],
+            [<Mono>WHATSAPP_APP_ID</Mono>, 'Meta app id', 'web, worker', 'Required to connect WhatsApp accounts'],
+            [<Mono>WHATSAPP_GRAPH_API_VERSION</Mono>, 'v27.0', 'web, worker', 'Pinned Graph API version; must match metered Meta app'],
+            [<Mono>WHATSAPP_APP_SECRET</Mono>, 'Meta App Secret', 'ingress', 'Verifies X-Hub-Signature-256 POST webhooks'],
+            [<Mono>WHATSAPP_VERIFY_TOKEN</Mono>, 'random string', 'ingress', 'Meta hub.verify_token — must match dashboard exactly'],
             [<Mono>LINKEDIN_CLIENT_ID</Mono>, 'app client id', 'web', 'Optional — the UI configuration wins'],
             [<Mono>LINKEDIN_CLIENT_SECRET</Mono>, 'app client secret', 'web', 'Sealed; never returned'],
             [<Mono>LINKEDIN_REDIRECT_URI</Mono>, 'https://…/api/v1/connect/linkedin/callback', 'web', 'HTTPS; must match the portal exactly'],
@@ -44,7 +47,7 @@ export default function EnvironmentDocsPage() {
             [<Mono>SLACK_CLIENT_ID</Mono>, 'app client id', 'web', 'Optional — Channels → Slack configuration wins'],
             [<Mono>SLACK_CLIENT_SECRET</Mono>, 'app client secret', 'web', 'Sealed; never returned'],
             [<Mono>SLACK_REDIRECT_URI</Mono>, 'https://…/api/v1/connect/slack/callback', 'web', 'HTTPS; exact match in Slack'],
-            [<Mono>SLACK_SCOPES</Mono>, 'chat:write,channels:read,channels:history,…', 'web', 'Bot scopes requested at install'],
+            [<Mono>SLACK_SCOPES</Mono>, 'chat:write,files:write,channels:read,channels:history,…', 'web', 'Bot scopes requested at install (files:write enables image uploads)'],
             [<Mono>DISCORD_CLIENT_ID</Mono>, 'app client id', 'web', 'Optional — Channels → Discord configuration wins'],
             [<Mono>DISCORD_CLIENT_SECRET</Mono>, 'app client secret', 'web', 'Sealed; never returned'],
             [<Mono>DISCORD_REDIRECT_URI</Mono>, 'https://…/api/v1/connect/discord/callback', 'web', 'Must match the Discord portal'],
@@ -71,8 +74,9 @@ export default function EnvironmentDocsPage() {
 # written by
 npm run tunnel:ingress   # tunnels the ingress on :4000`}</Code>
         <Callout tone="warn" title="Two consumers, two tunnels.">
-          Webhooks (Telegram, iMessage, LINE) need the <b>ingress on :4000</b>. LinkedIn&apos;s OAuth
-          callback needs the <b>web app on :3000</b>. Do not point a provider at the wrong one.
+          Webhooks (Telegram, iMessage, LINE, WhatsApp) need the <b>ingress on :4000</b>.
+          LinkedIn&apos;s OAuth callback needs the <b>web app on :3000</b>. Do not point a provider
+          at the wrong one.
         </Callout>
       </Section>
 
@@ -86,8 +90,8 @@ npm run tunnel:ingress   # tunnels the ingress on :4000`}</Code>
             instead of the environment; the tenant&apos;s values win.
           </li>
           <li>
-            Channel secrets (Telegram, iMessage, LINE) are set when connecting the channel, not only
-            in <Mono>.env</Mono>.
+            Channel secrets (Telegram, iMessage, LINE, WhatsApp) are set when connecting the channel,
+            not only in <Mono>.env</Mono>.
           </li>
           <li>
             LINE API calls use <Mono>LINE_DNS_SERVERS</Mono> only when it is set; they then resolve{' '}

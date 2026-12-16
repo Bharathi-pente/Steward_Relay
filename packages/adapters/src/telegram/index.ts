@@ -14,6 +14,7 @@ import type {
   PostTarget,
   RawConversation,
   RawMessage,
+  ResolvedMedia,
   SentMessage,
   ValidationIssue,
 } from '../types';
@@ -30,6 +31,10 @@ import type {
  */
 
 const API = 'https://api.telegram.org';
+const MAX_IMAGES = 10;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const CAPTION_LIMIT = 1024;
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
 
 interface TelegramUpdate {
   update_id: number;
@@ -59,6 +64,29 @@ async function call<T>(token: string, method: string, body?: unknown): Promise<T
   return payload.result as T;
 }
 
+async function callMultipart<T>(token: string, method: string, form: FormData): Promise<T> {
+  const response = await fetch(`${API}/bot${token}/${method}`, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+
+  const payload = (await response.json().catch(() => null)) as
+    | { ok?: boolean; result?: T; description?: string }
+    | null;
+  if (!response.ok || !payload?.ok) {
+    throw new Error(payload?.description ?? `Telegram ${method} failed (${response.status})`);
+  }
+  return payload.result as T;
+}
+
+function imageFilename(media: ResolvedMedia, index: number): string {
+  if (media.filename) return media.filename;
+  const contentType = (media.contentType ?? '').toLowerCase();
+  const ext = contentType === 'image/png' ? 'png' : contentType === 'image/gif' ? 'gif' : 'jpg';
+  return `relay-image-${index + 1}.${ext}`;
+}
+
 export const telegramAdapter: PlatformAdapter = {
   key: 'telegram',
 
@@ -66,8 +94,8 @@ export const telegramAdapter: PlatformAdapter = {
     publish: true,
     inbox: true,
     analytics: false,
-    media: { maxItems: 10, images: true, video: true, maxBytes: 50 * 1024 * 1024 },
-    postTypes: ['text', 'image', 'video'],
+    media: { maxItems: MAX_IMAGES, images: true, video: false, maxBytes: MAX_IMAGE_BYTES },
+    postTypes: ['text', 'image'],
     features: {
       typing: true,
       // Telegram exposes no read receipts for ordinary bot chats.
@@ -153,11 +181,17 @@ export const telegramAdapter: PlatformAdapter = {
 
     async execute(
       target: PostTarget,
-      _media,
+      media: ResolvedMedia[],
       cred: Credential
     ): Promise<PublishResult> {
       const text = target.content?.trim() ?? '';
-      if (!text) {
+      const images = (media ?? []).filter(
+        (item) =>
+          Boolean(item.bytes && item.bytes.length > 0) &&
+          (item.contentType ?? '').toLowerCase().startsWith('image/')
+      );
+
+      if (!text && images.length === 0) {
         return {
           status: 'pending',
           error: { code: 'validation_failed', message: 'Nothing to publish.' },
@@ -172,12 +206,145 @@ export const telegramAdapter: PlatformAdapter = {
         };
       }
 
+      if (images.length === 0) {
+        try {
+          const sent = await call<{ message_id: number }>(cred.token, 'sendMessage', {
+            chat_id: chatId,
+            text,
+          });
+          return { status: 'published', platformPostRef: String(sent.message_id) };
+        } catch (error) {
+          return {
+            status: 'pending',
+            error: { code: 'provider_rejected', message: (error as Error).message },
+          };
+        }
+      }
+
+      if (images.length > MAX_IMAGES) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'platform_limitation',
+            message: `Telegram supports up to ${MAX_IMAGES} images per post.`,
+          },
+        };
+      }
+
+      for (const image of images) {
+        const contentType = (image.contentType ?? '').toLowerCase();
+        if (!IMAGE_TYPES.has(contentType)) {
+          return {
+            status: 'pending',
+            error: {
+              code: 'platform_limitation',
+              message: 'Telegram accepts JPEG, PNG or GIF images.',
+            },
+          };
+        }
+        if (!image.bytes || image.bytes.length > MAX_IMAGE_BYTES) {
+          return {
+            status: 'pending',
+            error: {
+              code: 'platform_limitation',
+              message: 'Telegram images must be 10 MB or smaller.',
+            },
+          };
+        }
+      }
+
+      const hasGif = images.some(
+        (image) => (image.contentType ?? '').toLowerCase() === 'image/gif'
+      );
+      if (hasGif && images.length > 1) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'platform_limitation',
+            message: 'Telegram photo albums support JPEG or PNG. Send GIFs one at a time.',
+          },
+        };
+      }
+
+      const caption = text && text.length <= CAPTION_LIMIT ? text : undefined;
+
       try {
-        const sent = await call<{ message_id: number }>(cred.token, 'sendMessage', {
-          chat_id: chatId,
-          text,
-        });
-        return { status: 'published', platformPostRef: String(sent.message_id) };
+        let ref = '';
+        if (images.length === 1) {
+          const image = images[0]!;
+          const contentType = (image.contentType ?? '').toLowerCase();
+          const form = new FormData();
+          form.append('chat_id', chatId);
+          if (caption) form.append('caption', caption);
+          const field = contentType === 'image/gif' ? 'animation' : 'photo';
+          form.append(
+            field,
+            new Blob([new Uint8Array(image.bytes!)], { type: contentType }),
+            imageFilename(image, 0)
+          );
+          const sent = await callMultipart<{ message_id?: number }>(
+            cred.token,
+            contentType === 'image/gif' ? 'sendAnimation' : 'sendPhoto',
+            form
+          );
+          ref = sent?.message_id ? String(sent.message_id) : '';
+        } else {
+          const form = new FormData();
+          form.append('chat_id', chatId);
+          form.append(
+            'media',
+            JSON.stringify(
+              images.map((_image, index) => ({
+                type: 'photo',
+                media: `attach://file${index}`,
+                ...(index === 0 && caption ? { caption } : {}),
+              }))
+            )
+          );
+          images.forEach((image, index) => {
+            const contentType = (image.contentType ?? '').toLowerCase();
+            form.append(
+              `file${index}`,
+              new Blob([new Uint8Array(image.bytes!)], { type: contentType }),
+              imageFilename(image, index)
+            );
+          });
+          const sent = await callMultipart<Array<{ message_id?: number }>>(
+            cred.token,
+            'sendMediaGroup',
+            form
+          );
+          ref = sent?.[0]?.message_id ? String(sent[0].message_id) : '';
+        }
+
+        if (!ref) {
+          return {
+            status: 'pending',
+            error: {
+              code: 'unknown_outcome',
+              message: 'Telegram accepted the images but returned no message id; verify before retrying.',
+            },
+          };
+        }
+
+        if (text && !caption) {
+          try {
+            await call<{ message_id: number }>(cred.token, 'sendMessage', {
+              chat_id: chatId,
+              text,
+            });
+          } catch (error) {
+            return {
+              status: 'pending',
+              error: {
+                code: 'provider_unavailable',
+                message: `Telegram images were sent, but the follow-up text failed: ${(error as Error).message}. Check before retrying.`,
+              },
+            };
+          }
+        }
+
+        return { status: 'published', platformPostRef: ref };
       } catch (error) {
         return {
           status: 'pending',

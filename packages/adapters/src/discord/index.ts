@@ -15,6 +15,7 @@ import {
   type PostTarget,
   type RawConversation,
   type RawMessage,
+  type ResolvedMedia,
   type SentMessage,
   type ValidationIssue,
 } from '../types';
@@ -34,6 +35,23 @@ const TOKEN = 'https://discord.com/api/oauth2/token';
 
 // View Channels | Send Messages | Read Message History | Embed Links | Attach Files
 const PERMISSIONS = 1024 + 2048 + 65536 + 16384 + 32768;
+const MAX_IMAGES = 10;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+function imageFilename(media: ResolvedMedia, index: number): string {
+  if (media.filename) return media.filename;
+  const contentType = (media.contentType ?? '').toLowerCase();
+  const ext =
+    contentType === 'image/png'
+      ? 'png'
+      : contentType === 'image/gif'
+        ? 'gif'
+        : contentType === 'image/webp'
+          ? 'webp'
+          : 'jpg';
+  return `relay-image-${index + 1}.${ext}`;
+}
 
 interface DiscordAppConfig {
   clientId: string;
@@ -81,8 +99,8 @@ export const discordAdapter: PlatformAdapter = {
     publish: true,
     inbox: true,
     analytics: false,
-    media: { maxItems: 0, images: false, video: false, maxBytes: 0 },
-    postTypes: ['text'],
+    media: { maxItems: MAX_IMAGES, images: true, video: false, maxBytes: MAX_IMAGE_BYTES },
+    postTypes: ['text', 'image'],
     features: {
       typing: true,
       readReceipts: false,
@@ -221,11 +239,17 @@ export const discordAdapter: PlatformAdapter = {
 
     async execute(
       target: PostTarget,
-      _media,
+      media: ResolvedMedia[],
       cred: Credential
     ): Promise<PublishResult> {
       const text = target.content?.trim() ?? '';
-      if (!text) {
+      const images = (media ?? []).filter(
+        (item) =>
+          Boolean(item.bytes && item.bytes.length > 0) &&
+          (item.contentType ?? '').toLowerCase().startsWith('image/')
+      );
+
+      if (!text && images.length === 0) {
         return {
           status: 'pending',
           error: { code: 'validation_failed', message: 'Nothing to publish.' },
@@ -236,6 +260,36 @@ export const discordAdapter: PlatformAdapter = {
           status: 'pending',
           error: { code: 'platform_limitation', message: 'Discord allows 2000 characters.' },
         };
+      }
+      if (images.length > MAX_IMAGES) {
+        return {
+          status: 'pending',
+          error: {
+            code: 'platform_limitation',
+            message: `Discord supports up to ${MAX_IMAGES} images per message.`,
+          },
+        };
+      }
+      for (const image of images) {
+        const contentType = (image.contentType ?? '').toLowerCase();
+        if (!IMAGE_TYPES.has(contentType)) {
+          return {
+            status: 'pending',
+            error: {
+              code: 'platform_limitation',
+              message: 'Discord accepts JPEG, PNG, GIF or WebP images.',
+            },
+          };
+        }
+        if (!image.bytes || image.bytes.length > MAX_IMAGE_BYTES) {
+          return {
+            status: 'pending',
+            error: {
+              code: 'platform_limitation',
+              message: 'Discord images must be 10 MB or smaller.',
+            },
+          };
+        }
       }
 
       const accountRef = String(target.options?.accountRef ?? cred.accountRef ?? '');
@@ -251,15 +305,44 @@ export const discordAdapter: PlatformAdapter = {
 
       let response: Response;
       try {
-        response = await fetch(`${API}/channels/${channelId}/messages`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bot ${cred.token}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }),
-          signal: AbortSignal.timeout(15_000),
-        });
+        if (images.length === 0) {
+          response = await fetch(`${API}/channels/${channelId}/messages`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bot ${cred.token}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }),
+            signal: AbortSignal.timeout(15_000),
+          });
+        } else {
+          const form = new FormData();
+          form.append(
+            'payload_json',
+            JSON.stringify({
+              ...(text ? { content: text } : {}),
+              allowed_mentions: { parse: [] },
+              attachments: images.map((image, index) => ({
+                id: index,
+                filename: imageFilename(image, index),
+              })),
+            })
+          );
+          images.forEach((image, index) => {
+            const contentType = (image.contentType ?? '').toLowerCase();
+            form.append(
+              `files[${index}]`,
+              new Blob([new Uint8Array(image.bytes!)], { type: contentType }),
+              imageFilename(image, index)
+            );
+          });
+          response = await fetch(`${API}/channels/${channelId}/messages`, {
+            method: 'POST',
+            headers: { authorization: `Bot ${cred.token}` },
+            body: form,
+            signal: AbortSignal.timeout(60_000),
+          });
+        }
       } catch (error) {
         return {
           status: 'pending',
@@ -279,7 +362,13 @@ export const discordAdapter: PlatformAdapter = {
       if (response.status === 403) {
         return {
           status: 'pending',
-          error: { code: 'platform_limitation', message: 'The bot cannot post in that channel.' },
+          error: {
+            code: 'platform_limitation',
+            message:
+              images.length > 0
+                ? 'The bot cannot attach files in that channel. Check the Attach Files permission.'
+                : 'The bot cannot post in that channel.',
+          },
         };
       }
       if (!response.ok) {

@@ -159,6 +159,55 @@ export default function TroubleshootingDocsPage() {
         </ul>
       </Section>
 
+      <Section title="WhatsApp is not connecting or receiving">
+        <Table
+          columns={['Symptom', 'Cause', 'Fix']}
+          rows={[
+            [
+              'Callback verification fails 403',
+              'Meta Verify token differs from WHATSAPP_VERIFY_TOKEN',
+              'Paste the exact server value with no spaces; restart ingress after changing .env',
+            ],
+            [
+              'Signed POST returns 403',
+              'WHATSAPP_APP_SECRET is not the real Meta App Secret',
+              'Copy Meta App Dashboard → App settings → Basic → App Secret into .env and restart ingress',
+            ],
+            [
+              '“WhatsApp is not configured”',
+              'WHATSAPP_ENABLED / WHATSAPP_APP_ID / secret missing',
+              'Set all three and WHATSAPP_GRAPH_API_VERSION, then restart web and worker',
+            ],
+            [
+              'Connect says phone not found under WABA',
+              'Wrong WABA/Phone Number ID or token lacks asset access',
+              'Check Meta API Setup values and system-user asset permissions',
+            ],
+            [
+              'Verify 200 but no production messages',
+              'Meta app unpublished or WABA not subscribed',
+              'Press Subscribe WABA; use test recipients until app is published/approved',
+            ],
+            [
+              'Customer window closed',
+              'More than 24h since last customer message',
+              'Send an APPROVED template after syncing templates',
+            ],
+            [
+              'No Inbox thread after template/test',
+              'Use webhook disabled, no inbound reply, or worker stopped',
+              'Enable Use webhook, send a new reply from the test recipient, check Events and dev:worker',
+            ],
+          ]}
+        />
+        <Callout tone="warn" title="App-level Verify is not account-level readiness.">
+          A working GET handshake proves only the verify token and tunnel. Credentials validation,
+          WABA subscription, inbound webhook and outbound test are tracked separately in the
+          Channels → WhatsApp diagnostics; unpublished Meta apps receive only dashboard test
+          webhooks.
+        </Callout>
+      </Section>
+
       <Section title="A tunnel was restarted">
         <p>
           Quick-tunnel hostnames change on every restart. Relay follows <Mono>.public-url</Mono>{' '}

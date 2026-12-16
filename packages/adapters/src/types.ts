@@ -20,7 +20,9 @@ export type PlatformKey =
   | 'discord'
   | 'bluesky'
   | 'youtube'
-  | 'line';
+  | 'line'
+  | 'blogger'
+  | 'mastodon';
 
 export interface AdapterCapabilities {
   publish: boolean;
@@ -48,6 +50,9 @@ export interface AdapterCapabilities {
 export type MessageStatus =
   | 'received'
   | 'queued'
+  | 'accepted'
+  | 'outcome_unknown'
+  | 'unknown'
   | 'sent'
   | 'delivered'
   | 'read'
@@ -85,6 +90,11 @@ export interface NormalizedEvent {
     attachments?: Attachment[];
     status?: MessageStatus;
     error?: string;
+    messageType?: string;
+    replyTo?: string;
+    providerStatus?: string;
+    providerErrorCode?: string;
+    content?: Record<string, unknown>;
   };
 }
 
@@ -112,6 +122,10 @@ export interface Attachment {
   storageKey?: string;
   contentType?: string;
   bytes?: number;
+  providerId?: string;
+  providerType?: string;
+  caption?: string;
+  filename?: string;
 }
 
 export interface Credential {
@@ -166,6 +180,11 @@ export interface RawMessage {
 export interface OutboundMessage {
   text: string;
   attachments?: Attachment[];
+  type?: 'text' | 'template' | 'image' | 'video' | 'audio' | 'document' | 'interactive';
+  template?: { name: string; language: string; components?: unknown[] };
+  media?: { id?: string; link?: string; caption?: string; filename?: string };
+  interactive?: Record<string, unknown>;
+  replyTo?: string;
 }
 
 export interface SentMessage {
@@ -209,6 +228,8 @@ export interface ValidationIssue {
 export interface ConnectCtx {
   profileId: string;
   redirectUrl?: string;
+  /** Dynamic-instance connectors (Mastodon) receive their canonical origin here. */
+  instanceOrigin?: string;
   /**
    * Tenant-owned OAuth client credentials, resolved by the caller from the
    * database. Adapters fall back to their own environment when this is absent.
@@ -226,6 +247,9 @@ export interface ConnectCtx {
 export interface ConnectRequest {
   /** Passed through from the connect flow, e.g. an oauth app id. */
   oauthAppId?: string;
+  /** PKCE challenge for dynamic-instance OAuth flows. */
+  codeChallenge?: string;
+  codeChallengeMethod?: string;
 }
 
 export interface ConnectedAccount {
@@ -286,6 +310,11 @@ export interface PlatformAdapter {
     ): Promise<Credential>;
     health(account: Account, cred: Credential): Promise<AccountHealth>;
     disconnect(account: Account, cred: Credential): Promise<void>;
+    /** Optional provider-side subscription step (e.g. WhatsApp WABA). */
+    subscribe?(
+      account: Account,
+      cred: Credential
+    ): Promise<{ subscribed: boolean }>;
   };
 
   publish?: {
@@ -346,6 +375,19 @@ export interface PlatformAdapter {
       participant: Participant,
       template?: Template
     ): Promise<RawConversation>;
+    listTemplates?(
+      acct: Account,
+      cred: Credential
+    ): Promise<{
+      items: Array<{
+        providerTemplateId?: string;
+        name: string;
+        language: string;
+        category?: string;
+        status: string;
+        components?: unknown[];
+      }>;
+    }>;
   };
 
   webhook: {

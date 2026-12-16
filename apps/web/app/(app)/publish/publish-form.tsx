@@ -10,6 +10,11 @@ interface TargetAccount {
   platform: string;
   status: string;
   disabled: boolean;
+  media?: {
+    images: boolean;
+    maxItems: number;
+    maxBytes: number;
+  };
 }
 
 type Kind = 'message' | 'linkedin';
@@ -44,7 +49,16 @@ const MODES = [
 type ScheduleMode = (typeof MODES)[number]['value'];
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+const MAX_TOTAL_MEDIA_BYTES = 50 * 1024 * 1024;
+const MAX_LINKEDIN_IMAGES = 20;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
+
+interface PreviewItem {
+  url: string;
+  name: string;
+  kind: 'image' | 'pdf';
+}
 
 function platformLabel(platform: string): string {
   return PLATFORM_LABEL[platform] ?? platform;
@@ -86,15 +100,17 @@ export function PublishForm({
   accounts,
   linkedinIds,
   excludedPlatforms = [],
+  fixedKind,
 }: {
   accounts: TargetAccount[];
   linkedinIds: string[];
   excludedPlatforms?: string[];
+  fixedKind?: Kind;
 }) {
   const linkedinAccounts = accounts.filter((account) => linkedinIds.includes(account.id));
   const messageAccounts = accounts.filter((account) => !linkedinIds.includes(account.id));
 
-  const [kind, setKind] = useState<Kind>('message');
+  const [kind, setKind] = useState<Kind>(fixedKind ?? 'message');
   const modeAccounts = kind === 'linkedin' ? linkedinAccounts : messageAccounts;
   const selectable = modeAccounts.filter((account) => !account.disabled);
 
@@ -103,11 +119,10 @@ export function PublishForm({
   const [visibility, setVisibility] = useState<'CONNECTIONS' | 'PUBLIC'>('CONNECTIONS');
   const [result, setResult] = useState<PublishResult | null>(null);
   const [pending, startTransition] = useTransition();
-  const [preview, setPreview] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<PreviewItem[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const maxImageBytes = kind === 'linkedin' ? MAX_IMAGE_BYTES : 2 * 1024 * 1024;
 
   // Default to every selectable account in the active type: "send to all" is
   // one click, and switching type starts with that type's targets selected.
@@ -116,26 +131,48 @@ export function PublishForm({
   );
 
   const count = selected.size;
-  const blueskySelected = [...selected].some(
-    (id) => accounts.find((account) => account.id === id)?.platform === 'bluesky'
-  );
-  // LinkedIn has its own composer; a normal message needs media only when
-  // Bluesky is among the targets (Slack and Discord are text-only).
-  const mediaEnabled = kind === 'linkedin' || (kind === 'message' && blueskySelected);
+  const selectedAccounts = accounts.filter((account) => selected.has(account.id));
+  const blueskySelected = selectedAccounts.some((account) => account.platform === 'bluesky');
+  const messageImageAccounts =
+    kind === 'linkedin'
+      ? []
+      : selectedAccounts.filter(
+          (account) => Boolean(account.media?.images && (account.media.maxItems ?? 0) > 0)
+        );
+  const messageTextOnlyAccounts =
+    kind === 'linkedin'
+      ? []
+      : selectedAccounts.filter(
+          (account) => !account.media?.images || (account.media.maxItems ?? 0) <= 0
+        );
+  const maxImageBytes =
+    kind === 'linkedin'
+      ? MAX_IMAGE_BYTES
+      : messageImageAccounts.length > 0
+        ? Math.min(...messageImageAccounts.map((account) => account.media!.maxBytes))
+        : MAX_IMAGE_BYTES;
+  const maxImages =
+    kind === 'linkedin'
+      ? MAX_LINKEDIN_IMAGES
+      : messageImageAccounts.length > 0
+        ? Math.min(...messageImageAccounts.map((account) => account.media!.maxItems))
+        : 1;
+  const maxImageMb = Math.max(1, Math.round(maxImageBytes / (1024 * 1024)));
+  const mediaEnabled = kind === 'linkedin' || messageImageAccounts.length > 0;
   const overLimit =
     (kind === 'linkedin' && content.length > 3000) ||
     (kind === 'message' && blueskySelected && content.length > 300);
   const canSubmit =
-    count > 0 && (content.trim().length > 0 || Boolean(preview)) && !overLimit && !pending;
+    count > 0 && (content.trim().length > 0 || previews.length > 0) && !overLimit && !pending;
 
-  // The LinkedIn image cannot ride along to a normal message, so leaving the
+  // The LinkedIn media cannot ride along to a normal message, so leaving the
   // LinkedIn composer clears it.
   useEffect(() => {
-    if (mediaEnabled || !preview) return;
-    URL.revokeObjectURL(preview);
-    setPreview(null);
+    if (mediaEnabled || previews.length === 0) return;
+    revokePreviews(previews);
+    setPreviews([]);
     if (fileRef.current) fileRef.current.value = '';
-  }, [mediaEnabled, preview]);
+  }, [mediaEnabled, previews]);
 
   function switchKind(next: Kind): void {
     if (next === kind) return;
@@ -148,6 +185,9 @@ export function PublishForm({
     setSelected(new Set(nextAccounts.map((account) => account.id)));
     setResult(null);
     setImageError(null);
+    revokePreviews(previews);
+    setPreviews([]);
+    if (fileRef.current) fileRef.current.value = '';
   }
 
   function toggle(id: string): void {
@@ -171,38 +211,86 @@ export function PublishForm({
     fileRef.current?.click();
   }
 
-  function onFileChange(event: ChangeEvent<HTMLInputElement>): void {
-    const file = event.currentTarget.files?.[0];
-    setImageError(null);
-
-    if (!file) {
-      removeFile();
-      return;
+  function revokePreviews(items: PreviewItem[]): void {
+    for (const item of items) {
+      if (item.url) URL.revokeObjectURL(item.url);
     }
-
-    if (!IMAGE_TYPES.has((file.type || '').toLowerCase())) {
-      setImageError('Attach a JPEG, PNG or GIF image.');
-      event.currentTarget.value = '';
-      removeFile();
-      return;
-    }
-    if (file.size > maxImageBytes) {
-      setImageError(
-        `Images must be ${kind === 'linkedin' ? '8' : '2'} MB or smaller.`
-      );
-      event.currentTarget.value = '';
-      removeFile();
-      return;
-    }
-
-    if (preview) URL.revokeObjectURL(preview);
-    setPreview(URL.createObjectURL(file));
   }
 
   function removeFile(): void {
-    if (preview) URL.revokeObjectURL(preview);
-    setPreview(null);
+    revokePreviews(previews);
+    setPreviews([]);
     if (fileRef.current) fileRef.current.value = '';
+  }
+
+  function rejectFiles(message: string, input: HTMLInputElement): void {
+    setImageError(message);
+    input.value = '';
+    revokePreviews(previews);
+    setPreviews([]);
+  }
+
+  function onFileChange(event: ChangeEvent<HTMLInputElement>): void {
+    const input = event.currentTarget;
+    const files = Array.from(input.files ?? []);
+    setImageError(null);
+
+    if (files.length === 0) {
+      revokePreviews(previews);
+      setPreviews([]);
+      return;
+    }
+
+    const pdfs = files.filter((file) => (file.type || '').toLowerCase() === 'application/pdf');
+    if (pdfs.length > 0) {
+      if (kind !== 'linkedin') {
+        rejectFiles('PDF carousels are only supported for LinkedIn posts.', input);
+        return;
+      }
+      if (files.length > 1) {
+        rejectFiles('Attach either images or one PDF carousel, not both.', input);
+        return;
+      }
+      if (pdfs[0]!.size > MAX_PDF_BYTES) {
+        rejectFiles('PDF carousels must be 50 MB or smaller for this POC.', input);
+        return;
+      }
+      revokePreviews(previews);
+      setPreviews([{ url: '', name: pdfs[0]!.name, kind: 'pdf' }]);
+      return;
+    }
+
+    const images = files.filter((file) => IMAGE_TYPES.has((file.type || '').toLowerCase()));
+    if (images.length !== files.length) {
+      rejectFiles('Attach JPEG, PNG or GIF images, or a PDF for LinkedIn.', input);
+      return;
+    }
+    if (files.length > maxImages) {
+      rejectFiles(
+        kind === 'linkedin'
+          ? `LinkedIn supports up to ${maxImages} images per post.`
+          : `Selected channels allow up to ${maxImages} image${maxImages === 1 ? '' : 's'} per post.`,
+        input
+      );
+      return;
+    }
+    if (files.reduce((sum, file) => sum + file.size, 0) > MAX_TOTAL_MEDIA_BYTES) {
+      rejectFiles('Attachments can total at most 50 MB for this POC.', input);
+      return;
+    }
+    if (files.some((file) => file.size > maxImageBytes)) {
+      rejectFiles(`Images must be ${maxImageMb} MB or smaller.`, input);
+      return;
+    }
+
+    revokePreviews(previews);
+    setPreviews(
+      images.map((file) => ({
+        url: URL.createObjectURL(file),
+        name: file.name,
+        kind: 'image' as const,
+      }))
+    );
   }
 
   function submit(formData: FormData): void {
@@ -215,8 +303,8 @@ export function PublishForm({
         setContent('');
         setVisibility('CONNECTIONS');
         setImageError(null);
-        if (preview) URL.revokeObjectURL(preview);
-        setPreview(null);
+        revokePreviews(previews);
+        setPreviews([]);
       }
     });
   }
@@ -239,29 +327,32 @@ export function PublishForm({
 
   return (
     <form ref={formRef} action={submit}>
-      <div className="pub-modebar">
-        <div className="pub-seg lg" role="group" aria-label="Post type">
-          <button
-            type="button"
-            aria-pressed={kind === 'message'}
-            onClick={() => switchKind('message')}
-          >
-            Normal message
-          </button>
-          <button
-            type="button"
-            aria-pressed={kind === 'linkedin'}
-            onClick={() => switchKind('linkedin')}
-          >
-            LinkedIn post
-          </button>
+      <input type="hidden" name="kind" value={kind} />
+      {!fixedKind ? (
+        <div className="pub-modebar">
+          <div className="pub-seg lg" role="group" aria-label="Post type">
+            <button
+              type="button"
+              aria-pressed={kind === 'message'}
+              onClick={() => switchKind('message')}
+            >
+              Normal message
+            </button>
+            <button
+              type="button"
+              aria-pressed={kind === 'linkedin'}
+              onClick={() => switchKind('linkedin')}
+            >
+              LinkedIn post
+            </button>
+          </div>
+          <span className="pub-mode-hint">
+            {kind === 'linkedin'
+              ? 'Long-form post with an audience and an optional image.'
+              : 'Short text message for Slack, Discord and other channels.'}
+          </span>
         </div>
-        <span className="pub-mode-hint">
-          {kind === 'linkedin'
-            ? 'Long-form post with an audience and an optional image.'
-            : 'Short text message for Slack, Discord and other channels.'}
-        </span>
-      </div>
+      ) : null}
 
       <div className="pub-shell">
         <div className="pub-main">
@@ -322,23 +413,42 @@ export function PublishForm({
               {mediaEnabled ? (
                 <div className="pub-media">
                   <button type="button" className="btn sm" onClick={chooseFile}>
-                    {preview ? 'Change image' : 'Add image'}
+                    {previews.length > 0
+                      ? previews[0]!.kind === 'pdf'
+                        ? 'Change PDF'
+                        : previews.length > 1
+                          ? `Change images (${previews.length})`
+                          : 'Change image'
+                      : kind === 'linkedin'
+                        ? 'Add images or PDF carousel'
+                        : maxImages > 1
+                          ? 'Add images'
+                          : 'Add image'}
                   </button>
-                  {preview ? (
+                  {previews.length > 0 ? (
                     <button type="button" className="btn ghost sm" onClick={removeFile}>
                       Remove
                     </button>
                   ) : null}
                   <span className="pub-hint">
                     {kind === 'linkedin'
-                      ? 'JPEG, PNG or GIF, up to 8 MB. Published to LinkedIn.'
-                      : 'JPEG, PNG or GIF, up to 2 MB. Published to Bluesky; other channels receive the text.'}
+                      ? 'JPEG, PNG or GIF up to 8 MB each — up to 20 images (50 MB total), or one PDF carousel up to 50 MB.'
+                      : `JPEG, PNG or GIF, up to ${maxImageMb} MB each and up to ${maxImages} image${maxImages === 1 ? '' : 's'}.${
+                          messageTextOnlyAccounts.length > 0
+                            ? ' Other selected channels receive text only.'
+                            : ' Sent with the post.'
+                        }`}
                   </span>
                   <input
                     ref={fileRef}
                     type="file"
                     name="image"
-                    accept="image/jpeg,image/png,image/gif"
+                    accept={
+                      kind === 'linkedin'
+                        ? 'image/jpeg,image/png,image/gif,application/pdf'
+                        : 'image/jpeg,image/png,image/gif'
+                    }
+                    multiple={kind === 'linkedin' || maxImages > 1}
                     onChange={onFileChange}
                     hidden
                   />
@@ -346,8 +456,25 @@ export function PublishForm({
               ) : null}
 
               {imageError ? <div className="feedback bad">{imageError}</div> : null}
-              {preview ? (
-                <img className="pub-preview" src={preview} alt="Selected image preview" />
+              {previews.length > 0 ? (
+                previews[0]!.kind === 'pdf' ? (
+                  <div className="pub-pdf-preview">
+                    <span className="pub-pdf-badge">PDF</span>
+                    <span className="pub-pdf-name">{previews[0]!.name}</span>
+                    <span className="pub-pdf-meta">Document carousel</span>
+                  </div>
+                ) : (
+                  <div className="pub-previews">
+                    {previews.map((item, index) => (
+                      <img
+                        key={item.url}
+                        className="pub-preview"
+                        src={item.url}
+                        alt={`Selected image ${index + 1}: ${item.name}`}
+                      />
+                    ))}
+                  </div>
+                )
               ) : null}
 
               <div className="pub-schedule">

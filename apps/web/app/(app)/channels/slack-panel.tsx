@@ -202,7 +202,7 @@ export function SlackPanel({
                 <input className="field mono" name="clientId" defaultValue={app.clientId ?? ''} placeholder="Client ID" autoComplete="off" spellCheck={false} />
                 <input className="field mono" name="clientSecret" type="password" placeholder="Client Secret" autoComplete="off" spellCheck={false} />
                 <input className="field mono" name="redirectUri" defaultValue={app.redirectUri ?? suggestedRedirect} placeholder="https://your-host/api/v1/connect/slack/callback" spellCheck={false} />
-                <input className="field mono" name="scopes" defaultValue="chat:write,channels:read,channels:history,app_mentions:read,im:history,im:write,users:read" spellCheck={false} />
+                <input className="field mono" name="scopes" defaultValue="chat:write,files:write,channels:read,channels:history,app_mentions:read,im:history,im:write,users:read" spellCheck={false} />
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button className="btn primary sm" type="submit" disabled={saving}>
                     {saving ? 'Saving…' : 'Save application'}
