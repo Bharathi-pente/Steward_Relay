@@ -17,6 +17,7 @@ import {
 } from '@relay/core';
 import { resolve, sanitizeBloggerHtml } from '@relay/adapters';
 import { requireSession } from '@/lib/session';
+import { zonedDateTimeToUtc } from '@/lib/schedule';
 
 export interface PublishResult {
   ok: boolean;
@@ -264,6 +265,33 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
         }
       }
     }
+    const facebookAccounts = accounts.filter((account) => account.platform === 'facebook');
+    if (facebookAccounts.length > 0) {
+      if (facebookAccounts.length !== accounts.length) {
+        return { ok: false, message: 'Publish Facebook Page posts separately from other channels.' };
+      }
+      const link = String(input.options?.link ?? '').trim();
+      if (link) {
+        try {
+          const url = new URL(link);
+          if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('scheme');
+        } catch {
+          return { ok: false, message: 'Enter a valid http or https link for Facebook.' };
+        }
+      }
+      if ([...input.content].length > 63206) {
+        return { ok: false, message: 'Facebook posts are limited to 63206 characters.' };
+      }
+      if (!input.content.trim() && (input.mediaAssetIds?.length ?? 0) === 0) {
+        return { ok: false, message: 'Facebook needs text, a link or images to publish.' };
+      }
+      if (link && (input.mediaAssetIds?.length ?? 0) > 0) {
+        return {
+          ok: false,
+          message: 'Facebook link posts cannot include image attachments.',
+        };
+      }
+    }
     const youtube = accounts.filter((account) => account.platform === 'youtube');
     if (youtube.length > 0) {
       const title = String(input.options?.title ?? '').trim();
@@ -502,6 +530,149 @@ export async function publishPost(formData: FormData): Promise<PublishResult> {
     options,
     mediaAssetIds,
     hasVideo: kind === 'youtube' && mediaAssetIds.length > 0,
+  });
+}
+
+const MAX_FACEBOOK_PDF_BYTES = 20 * 1024 * 1024;
+const MAX_FACEBOOK_PDF_PAGES = 10;
+
+/** Render a PDF into JPEG page images and store them as Facebook media assets. */
+async function storeFacebookPdf(file: File): Promise<string[]> {
+  if (file.size > MAX_FACEBOOK_PDF_BYTES) {
+    throw new Error('Facebook PDFs must be 20 MB or smaller.');
+  }
+  const session = await requireSession();
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const dataUrl = `data:application/pdf;base64,${buffer.toString('base64')}`;
+
+  const { pdf } = await import('pdf-to-img');
+  let document: Awaited<ReturnType<typeof pdf>>;
+  try {
+    document = await pdf(dataUrl, { scale: 1.5, format: 'jpg' });
+  } catch (error) {
+    throw new Error(
+      `Could not read this PDF: ${(error as Error).message || 'invalid or encrypted PDF'}.`
+    );
+  }
+
+  try {
+    if (document.length === 0) throw new Error('The PDF has no pages.');
+    if (document.length > MAX_FACEBOOK_PDF_PAGES) {
+      throw new Error(
+        `This PDF has ${document.length} pages. Facebook Page carousel posts support up to ${MAX_FACEBOOK_PDF_PAGES} page images; shorten the PDF or split it.`
+      );
+    }
+
+    const ids: string[] = [];
+    let pageNumber = 0;
+    for await (const image of document) {
+      pageNumber += 1;
+      if (pageNumber > MAX_FACEBOOK_PDF_PAGES) break;
+      if (image.length > 10 * 1024 * 1024) {
+        throw new Error(`PDF page ${pageNumber} rendered larger than 10 MB.`);
+      }
+      const asset = await storeUpload({
+        tenantId: session.scope.tenantId,
+        profileId: session.profileId ?? null,
+        filename: `facebook-carousel-page-${pageNumber}.jpg`,
+        contentType: 'image/jpeg',
+        bytes: Buffer.from(image),
+      });
+      ids.push(asset.id);
+    }
+    if (ids.length === 0) throw new Error('The PDF produced no page images.');
+    return ids;
+  } finally {
+    try {
+      document.destroy();
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+}
+
+/** Facebook Page composer: message, optional link, images or PDF-to-carousel. */
+export async function publishFacebook(formData: FormData): Promise<PublishResult> {
+  const content = String(formData.get('content') ?? '').trim();
+  const link = String(formData.get('link') ?? '').trim();
+  const accountIds = formData.getAll('accountIds').map(String).filter(Boolean);
+  const modeRaw = String(formData.get('mode') ?? 'now');
+  const mode: PostMode =
+    modeRaw === 'time' ? 'time' : modeRaw === 'draft' ? 'draft' : 'now';
+  const scheduledFor = String(formData.get('scheduledFor') ?? '') || undefined;
+  const timezone = String(formData.get('timezone') ?? '') || undefined;
+
+  if (accountIds.length === 0) {
+    return { ok: false, message: 'Select at least one Facebook Page.' };
+  }
+  if ([...content].length > 63206) {
+    return { ok: false, message: 'Facebook posts are limited to 63206 characters.' };
+  }
+  if (link) {
+    try {
+      const url = new URL(link);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('scheme');
+    } catch {
+      return { ok: false, message: 'Enter a valid http or https link for Facebook.' };
+    }
+  }
+
+  let scheduledIso = scheduledFor;
+  if (mode === 'time') {
+    if (!scheduledFor || !timezone) {
+      return { ok: false, message: 'Scheduled posts need both a date and a timezone.' };
+    }
+    const converted = zonedDateTimeToUtc(scheduledFor, timezone);
+    if (!converted) {
+      return {
+        ok: false,
+        message: 'Enter a valid schedule date/time and timezone (for example Asia/Kolkata).',
+      };
+    }
+    if (new Date(converted).getTime() <= Date.now()) {
+      return { ok: false, message: 'The scheduled time must be in the future.' };
+    }
+    scheduledIso = converted;
+  }
+
+  const files = formData
+    .getAll('image')
+    .filter((value): value is File => value instanceof File && value.size > 0);
+  const pdfFiles = files.filter(
+    (file) =>
+      (file.type || '').toLowerCase() === 'application/pdf' ||
+      file.name.toLowerCase().endsWith('.pdf')
+  );
+
+  let mediaAssetIds: string[] = [];
+  try {
+    if (pdfFiles.length > 0) {
+      if (files.length > 1) {
+        throw new Error('Attach either one PDF or images, not both.');
+      }
+      mediaAssetIds = await storeFacebookPdf(pdfFiles[0]!);
+    } else {
+      mediaAssetIds = await storeFormMedia(formData, 'facebook');
+    }
+  } catch (error) {
+    return failure(error);
+  }
+
+  if (!content && mediaAssetIds.length === 0 && !link) {
+    return { ok: false, message: 'Facebook needs text, a link or images to publish.' };
+  }
+  if (link && mediaAssetIds.length > 0) {
+    return { ok: false, message: 'Facebook link posts cannot include image attachments.' };
+  }
+
+  return submitPost({
+    content,
+    accountIds,
+    mode,
+    scheduledFor: mode === 'time' ? scheduledIso : undefined,
+    timezone: mode === 'time' ? timezone : undefined,
+    options: link ? { link } : {},
+    mediaAssetIds,
   });
 }
 

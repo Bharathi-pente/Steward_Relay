@@ -2,13 +2,14 @@
 
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 
-export type PublishTab = 'linkedin' | 'youtube' | 'blogger' | 'mastodon' | 'channels';
+export type PublishTab = 'linkedin' | 'youtube' | 'blogger' | 'mastodon' | 'facebook' | 'channels';
 
 const TABS: Array<{ id: PublishTab; label: string }> = [
   { id: 'linkedin', label: 'LinkedIn' },
   { id: 'youtube', label: 'YouTube' },
   { id: 'blogger', label: 'Blogger' },
   { id: 'mastodon', label: 'Mastodon' },
+  { id: 'facebook', label: 'Facebook' },
   { id: 'channels', label: 'Channels' },
 ];
 
@@ -18,6 +19,7 @@ export function PublishTabs({
   youtube,
   blogger,
   mastodon,
+  facebook,
   channels,
 }: {
   counts: Record<PublishTab, number>;
@@ -25,6 +27,7 @@ export function PublishTabs({
   youtube: ReactNode;
   blogger: ReactNode;
   mastodon: ReactNode;
+  facebook: ReactNode;
   channels: ReactNode;
 }) {
   const [active, setActive] = useState<PublishTab>('linkedin');
@@ -101,6 +104,15 @@ export function PublishTabs({
         hidden={active !== 'mastodon'}
       >
         {mastodon}
+      </div>
+      <div
+        id="pub-panel-facebook"
+        role="tabpanel"
+        aria-labelledby="pub-tab-facebook"
+        className="pub-tab-panel"
+        hidden={active !== 'facebook'}
+      >
+        {facebook}
       </div>
       <div
         id="pub-panel-channels"

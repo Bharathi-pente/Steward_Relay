@@ -21,6 +21,7 @@ import type { BlueskyAccountView } from './bluesky-panel';
 import type { YoutubeAccountView } from './youtube-panel';
 import type { BloggerAccountView } from './blogger-panel';
 import type { MastodonAccountView } from './mastodon-panel';
+import type { FacebookAccountView } from './facebook-panel';
 import type { LineAccountView } from './line-panel';
 import type { WhatsAppAccountView } from './whatsapp-panel';
 import { ChannelsBoard } from './channels-board';
@@ -45,12 +46,13 @@ export default async function ChannelsPage({
     youtube?: string;
     blogger?: string;
     mastodon?: string;
+    facebook?: string;
     reason?: string;
     accountId?: string;
   }>;
 }) {
   const session = await requireSession();
-  const { linkedin, slack, discord, youtube, blogger, mastodon, reason } = await searchParams;
+  const { linkedin, slack, discord, youtube, blogger, mastodon, facebook, reason } = await searchParams;
 
   // Disconnected rows must be listed too: their bot id stays reserved, so this
   // page is the only place a reconnect can be offered.
@@ -231,6 +233,17 @@ export default async function ChannelsPage({
       needsReconnect: account.needsReconnect,
     }));
 
+  const facebookAccounts: FacebookAccountView[] = accounts
+    .filter((account) => account.platform === 'facebook')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      pageId: account.platformAccountRef,
+      needsReconnect: account.needsReconnect,
+      pending: account.platformAccountRef.endsWith(':unselected'),
+    }));
+
   const lineAccounts: LineAccountView[] = accounts
     .filter((account) => account.platform === 'line')
     .map((account) => ({
@@ -266,11 +279,12 @@ export default async function ChannelsPage({
     }))
   );
 
-  const [slackApp, discordApp, youtubeApp, bloggerApp] = await Promise.all([
+  const [slackApp, discordApp, youtubeApp, bloggerApp, facebookApp] = await Promise.all([
     getOAuthApp(session.scope.tenantId, 'slack'),
     getOAuthApp(session.scope.tenantId, 'discord'),
     getOAuthApp(session.scope.tenantId, 'youtube'),
     getOAuthApp(session.scope.tenantId, 'blogger'),
+    getOAuthApp(session.scope.tenantId, 'facebook'),
   ]);
 
   const slackConfigured =
@@ -306,6 +320,14 @@ export default async function ChannelsPage({
         process.env.BLOGGER_REDIRECT_URI
     );
 
+  const facebookConfigured =
+    Boolean(facebookApp) ||
+    Boolean(
+      process.env.FACEBOOK_APP_ID &&
+        process.env.FACEBOOK_APP_SECRET &&
+        process.env.FACEBOOK_REDIRECT_URI
+    );
+
   const appUrl = process.env.APP_URL ?? '';
   const baseUrl = appUrl.replace(/\/$/, '');
   const suggestedRedirect = appUrl.startsWith('https://')
@@ -322,6 +344,9 @@ export default async function ChannelsPage({
     : '';
   const bloggerRedirect = appUrl.startsWith('https://')
     ? `${baseUrl}/api/v1/connect/blogger/callback`
+    : '';
+  const facebookRedirect = appUrl.startsWith('https://')
+    ? `${baseUrl}/api/v1/connect/facebook/callback`
     : '';
 
   // Slack events are received by the ingress, not the web app.
@@ -341,6 +366,7 @@ export default async function ChannelsPage({
           youtubeAccounts.length === 0 &&
           bloggerAccounts.length === 0 &&
           mastodonAccounts.length === 0 &&
+          facebookAccounts.length === 0 &&
           lineAccounts.length === 0 &&
           whatsappAccounts.length === 0
             ? 'Nothing connected yet'
@@ -360,6 +386,7 @@ export default async function ChannelsPage({
                 youtubeAccounts.length > 0 ? `YouTube ${youtubeAccounts.length}` : null,
                 bloggerAccounts.length > 0 ? `Blogger ${bloggerAccounts.length}` : null,
                 mastodonAccounts.length > 0 ? `Mastodon ${mastodonAccounts.length}` : null,
+                facebookAccounts.length > 0 ? `Facebook ${facebookAccounts.length}` : null,
                 lineAccounts.length > 0 ? `LINE ${lineAccounts.length}` : null,
                 whatsappAccounts.length > 0 ? `WhatsApp ${whatsappAccounts.length}` : null,
               ]
@@ -453,6 +480,20 @@ export default async function ChannelsPage({
         </div>
       ) : null}
 
+      {facebook === 'pick' ? (
+        <div className="note info" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Facebook connected. Choose which Page(s) to activate in the Facebook panel.</span>
+        </div>
+      ) : null}
+      {facebook === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            Facebook connection failed ({reason ?? 'unknown'}). Nothing was saved — check the Meta
+            app credentials, redirect URI and Page permissions.
+          </span>
+        </div>
+      ) : null}
+
       <ChannelsBoard
         telegram={channels}
         imessage={imessage}
@@ -495,8 +536,21 @@ export default async function ChannelsPage({
         }}
         bloggerRedirect={bloggerRedirect}
         mastodon={mastodonAccounts}
+        facebook={facebookAccounts}
+        facebookApp={{
+          configured: facebookConfigured,
+          clientId: facebookApp?.clientId,
+          redirectUri: facebookApp?.redirectUri,
+        }}
+        facebookRedirect={facebookRedirect}
         initialOpen={
-          blogger === 'pick' ? 'blogger' : mastodon === 'error' ? 'mastodon' : null
+          blogger === 'pick'
+            ? 'blogger'
+            : mastodon === 'error'
+              ? 'mastodon'
+              : facebook === 'pick' || facebook === 'error'
+                ? 'facebook'
+                : null
         }
         line={lineAccounts}
         whatsapp={whatsappAccounts}

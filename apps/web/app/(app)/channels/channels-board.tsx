@@ -20,6 +20,11 @@ import {
   type BloggerAppView,
 } from './blogger-panel';
 import { MastodonPanel, type MastodonAccountView } from './mastodon-panel';
+import {
+  FacebookPanel,
+  type FacebookAccountView,
+  type FacebookAppView,
+} from './facebook-panel';
 
 /**
  * Channels board.
@@ -39,6 +44,7 @@ type ChannelKey =
   | 'youtube'
   | 'blogger'
   | 'mastodon'
+  | 'facebook'
   | 'line'
   | 'whatsapp';
 
@@ -117,6 +123,7 @@ const MARKS: Record<ChannelKey, CSSProperties> = {
   youtube: { background: 'linear-gradient(135deg, #ff3333, #cc0000)' },
   blogger: { background: 'linear-gradient(135deg, #f57c00, #e65100)' },
   mastodon: { background: 'linear-gradient(135deg, #6364ff, #563acc)' },
+  facebook: { background: 'linear-gradient(135deg, #1877f2, #0b5fce)' },
   line: { background: 'linear-gradient(135deg, #06c755, #06a34a)' },
   whatsapp: { background: 'linear-gradient(135deg, #25d366, #128c7e)' },
 };
@@ -131,6 +138,7 @@ const MARK_LABEL: Record<ChannelKey, string> = {
   youtube: 'YT',
   blogger: 'BG',
   mastodon: 'MA',
+  facebook: 'FB',
   line: 'LN',
   whatsapp: 'WA',
 };
@@ -156,6 +164,9 @@ export function ChannelsBoard({
   bloggerApp,
   bloggerRedirect,
   mastodon,
+  facebook,
+  facebookApp,
+  facebookRedirect,
   initialOpen,
   line,
   whatsapp,
@@ -182,6 +193,9 @@ export function ChannelsBoard({
   bloggerApp: BloggerAppView;
   bloggerRedirect: string;
   mastodon: MastodonAccountView[];
+  facebook: FacebookAccountView[];
+  facebookApp: FacebookAppView;
+  facebookRedirect: string;
   initialOpen?: ChannelKey | null;
   line: LineAccountView[];
   whatsapp: WhatsAppAccountView[];
@@ -296,6 +310,19 @@ export function ChannelsBoard({
         ? { label: 'needs reconnect', tone: 'warn' }
         : { label: 'ready to connect', tone: 'info' };
 
+  const fbActive = facebook.filter(
+    (account) => account.status === 'active' && !account.pending
+  ).length;
+  const fbPending = facebook.some((account) => account.pending);
+  const fbStatus: Tone =
+    fbActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : facebook.length > 0
+        ? { label: 'choose a Page', tone: 'warn' }
+        : facebookApp.configured
+          ? { label: 'ready to connect', tone: 'info' }
+          : { label: 'app not configured', tone: 'warn' };
+
   const lineActive = line.filter((account) => account.status === 'active').length;
   const lineVerified = line.filter((account) => account.webhookVerifiedAt).length;
   const lineStatus: Tone =
@@ -326,6 +353,7 @@ export function ChannelsBoard({
     youtube: { name: 'YouTube', subtitle: 'Video publishing', status: ytStatus },
     blogger: { name: 'Blogger', subtitle: 'Article publishing', status: bgStatus },
     mastodon: { name: 'Mastodon', subtitle: 'Instance publishing', status: maStatus },
+    facebook: { name: 'Facebook', subtitle: 'Page publishing', status: fbStatus },
     line: { name: 'LINE', subtitle: 'Messaging API · text only', status: lineStatus },
     whatsapp: {
       name: 'WhatsApp',
@@ -529,6 +557,29 @@ export function ChannelsBoard({
         />
 
         <Tile
+          mark="FB"
+          markStyle={MARKS.facebook}
+          name="Facebook"
+          subtitle="Page publishing"
+          status={fbStatus}
+          description={
+            fbPending
+              ? 'Facebook connected. Choose which Page(s) to activate in this panel.'
+              : fbActive > 0
+                ? `Publishing to ${plural(fbActive, 'Facebook Page')}.`
+                : facebook.length > 0
+                  ? 'Reconnect the Facebook account to restore Page publishing.'
+                  : 'Connect a Meta app and choose an authorised Facebook Page.'
+          }
+          stats={[
+            ['Pages', String(fbActive)],
+            ['Active', String(fbActive)],
+            ['App', facebookApp.configured ? 'configured' : 'not configured'],
+          ]}
+          onOpen={() => setOpen('facebook')}
+        />
+
+        <Tile
           mark="LN"
           markStyle={MARKS.line}
           name="LINE"
@@ -649,6 +700,13 @@ export function ChannelsBoard({
                 />
               ) : null}
               {open === 'mastodon' ? <MastodonPanel accounts={mastodon} /> : null}
+              {open === 'facebook' ? (
+                <FacebookPanel
+                  accounts={facebook}
+                  app={facebookApp}
+                  suggestedRedirect={facebookRedirect}
+                />
+              ) : null}
               {open === 'line' ? <LinePanel accounts={line} /> : null}
               {open === 'whatsapp' ? (
                 <WhatsAppPanel

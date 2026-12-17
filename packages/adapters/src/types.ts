@@ -22,7 +22,8 @@ export type PlatformKey =
   | 'youtube'
   | 'line'
   | 'blogger'
-  | 'mastodon';
+  | 'mastodon'
+  | 'facebook';
 
 export interface AdapterCapabilities {
   publish: boolean;

@@ -289,6 +289,17 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
         extra: credential.extra,
       };
 
+      // Facebook Graph calls need the tenant app secret for appsecret_proof.
+      // It is loaded here from the encrypted OAuth app row and passed only in
+      // memory to the adapter; it is never stored on the post.
+      let facebookAppSecret: string | undefined;
+      if (leg.platform === 'facebook') {
+        const app = await getOAuthAppSecret(await tenantOf(leg.accountId), 'facebook').catch(
+          () => null
+        );
+        facebookAppSecret = app?.clientSecret ?? process.env.FACEBOOK_APP_SECRET;
+      }
+
       const execute = () =>
         adapter.publish!.execute(
           {
@@ -305,6 +316,9 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
                 (typeof leg.options?.visibility === 'string'
                   ? leg.options.visibility
                   : undefined),
+              ...(leg.platform === 'facebook' && facebookAppSecret
+                ? { facebookAppSecret }
+                : {}),
               accountRef: leg.accountRef,
               chatId,
             },

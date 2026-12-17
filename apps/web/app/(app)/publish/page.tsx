@@ -7,6 +7,7 @@ import { PublishTabs } from './publish-tabs';
 import { YoutubePostCard } from './youtube-post';
 import { BloggerPostCard } from './blogger-post';
 import { MastodonPostCard } from './mastodon-post';
+import { FacebookPostCard } from './facebook-post';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +22,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   youtube: 'YouTube',
   blogger: 'Blogger',
   mastodon: 'Mastodon',
+  facebook: 'Facebook',
   line: 'LINE',
 };
 
@@ -130,7 +132,8 @@ export default async function PublishPage() {
       // YouTube, Blogger and Mastodon need their own composer tabs.
       account.platform !== 'youtube' &&
       account.platform !== 'blogger' &&
-      account.platform !== 'mastodon'
+      account.platform !== 'mastodon' &&
+      account.platform !== 'facebook'
   );
   const messagingOnly = accounts.filter(
     (account) => matrix[account.platform]?.publish !== true
@@ -176,6 +179,15 @@ export default async function PublishPage() {
     });
   const mastodonIds = new Set(mastodonAccounts.map((account) => account.id));
 
+  const facebookAccounts = accounts
+    .filter((account) => account.platform === 'facebook')
+    .map((account) => ({
+      id: account.id,
+      label: account.displayName ?? `Facebook Page ${account.platformAccountRef}`,
+      disabled: account.status !== 'active' || account.platformAccountRef.endsWith(':unselected'),
+    }));
+  const facebookIds = new Set(facebookAccounts.map((account) => account.id));
+
   const linkedinPosts = posts.filter((post) =>
     post.targets.some((target) => target.platform === 'linkedin')
   );
@@ -192,13 +204,19 @@ export default async function PublishPage() {
       post.targets.some((target) => target.platform === 'mastodon') ||
       post.targets.some((target) => mastodonIds.has(target.accountId))
   );
+  const facebookPosts = posts.filter(
+    (post) =>
+      post.targets.some((target) => target.platform === 'facebook') ||
+      post.targets.some((target) => facebookIds.has(target.accountId))
+  );
   const channelPosts = posts.filter((post) =>
     post.targets.some(
       (target) =>
         target.platform !== 'linkedin' &&
         target.platform !== 'youtube' &&
         target.platform !== 'blogger' &&
-        target.platform !== 'mastodon'
+        target.platform !== 'mastodon' &&
+        target.platform !== 'facebook'
     )
   );
 
@@ -238,6 +256,7 @@ export default async function PublishPage() {
             youtube: youtubePosts.length,
             blogger: bloggerPosts.length,
             mastodon: mastodonPosts.length,
+            facebook: facebookPosts.length,
             channels: channelPosts.length,
           }}
           linkedin={
@@ -310,6 +329,12 @@ export default async function PublishPage() {
             <>
               <MastodonPostCard accounts={mastodonAccounts} />
               <RecentPosts posts={mastodonPosts} title="Mastodon posts" />
+            </>
+          }
+          facebook={
+            <>
+              <FacebookPostCard accounts={facebookAccounts} />
+              <RecentPosts posts={facebookPosts} title="Facebook posts" />
             </>
           }
           channels={

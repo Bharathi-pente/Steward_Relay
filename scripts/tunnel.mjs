@@ -38,7 +38,7 @@ function start() {
 
   const child = spawn(
     binary,
-    ['tunnel', '--url', `http://localhost:${port}`, '--no-autoupdate'],
+    ['tunnel', '--url', `http://localhost:${port}`, '--no-autoupdate', '--protocol', 'http2'],
     { stdio: ['ignore', 'pipe', 'pipe'] }
   );
 

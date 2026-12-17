@@ -87,6 +87,20 @@ const schema = z.object({
   MASTODON_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
   MASTODON_SYNC_INTERVAL_SECONDS: z.coerce.number().int().nonnegative().optional(),
 
+  /** Facebook Pages connector. Optional: Relay runs without it. */
+  FACEBOOK_ENABLED: z.enum(['true', 'false']).optional(),
+  FACEBOOK_APP_ID: z.string().optional(),
+  FACEBOOK_APP_SECRET: z.string().optional(),
+  FACEBOOK_GRAPH_API_VERSION: z.string().optional(),
+  FACEBOOK_REDIRECT_URI: z.string().url().optional(),
+  FACEBOOK_SCOPES: z.string().optional(),
+  FACEBOOK_LOGIN_MODE: z.enum(['standard', 'business']).optional(),
+  FACEBOOK_LOGIN_CONFIG_ID: z.string().optional(),
+  FACEBOOK_WEBHOOK_VERIFY_TOKEN: z.string().optional(),
+  FACEBOOK_MESSAGING_ENABLED: z.enum(['true', 'false']).optional(),
+  FACEBOOK_COMMENTS_ENABLED: z.enum(['true', 'false']).optional(),
+  FACEBOOK_VIDEO_ENABLED: z.enum(['true', 'false']).optional(),
+
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
   ANALYTICS_CONCURRENCY: z.coerce.number().int().positive().default(5),
   INGRESS_PORT: z.coerce.number().int().positive().default(4000),

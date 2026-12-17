@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
   // lets Next resolve `.js` specifiers to `.ts` files inside the workspace,
   // exactly as tsx does for the worker and ingress.
   transpilePackages: ['@relay/core', '@relay/adapters'],
+  // PDF page rendering uses pdfjs/WASM assets that must load from node_modules.
+  serverExternalPackages: ['pdf-to-img', 'pdfjs-dist'],
   experimental: {
     externalDir: true,
     // Media travels through a server action from the composer. The image cap is

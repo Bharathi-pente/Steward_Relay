@@ -111,6 +111,45 @@ export const POST = handler(
       });
     }
 
+    if (accounts.some((account) => account.platform === 'facebook')) {
+      if (accounts.some((account) => account.platform !== 'facebook')) {
+        throw Object.assign(new Error('Publish Facebook Page posts separately from other channels.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      const link = String(options['link'] ?? '').trim();
+      if (link) {
+        try {
+          const url = new URL(link);
+          if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('scheme');
+        } catch {
+          throw Object.assign(new Error('Enter a valid http or https link for Facebook.'), {
+            status: 400,
+            code: 'validation',
+          });
+        }
+      }
+      if ((body.content ?? '').length > 63206) {
+        throw Object.assign(new Error('Facebook posts are limited to 63206 characters.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (!(body.content ?? '').trim() && mediaAssetIds.length === 0) {
+        throw Object.assign(new Error('Facebook needs text, a link or images to publish.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (link && mediaAssetIds.length > 0) {
+        throw Object.assign(new Error('Facebook link posts cannot include image attachments.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+    }
+
     if (accounts.some((account) => account.platform === 'mastodon')) {
       if (accounts.some((account) => account.platform !== 'mastodon')) {
         throw Object.assign(new Error('Publish Mastodon posts separately from other channels.'), {
