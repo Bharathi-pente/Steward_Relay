@@ -4,21 +4,29 @@ import { cookies } from 'next/headers';
 import { createHash } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import {
+  config,
   deleteOAuthApp,
   findAccountByPlatformRef,
   getAccount,
   getOAuthApp,
   getOAuthAppSecret,
   markDisconnected,
+  publicBaseUrl,
   readCredential,
   recordConnectAttempt,
+  saveFacebookPageSubscription,
   saveOAuthApp,
   setAccountDestination,
   storeCredential,
   toConnectApp,
   upsertAccount,
 } from '@relay/core';
-import { readPendingFacebookPages, resolve } from '@relay/adapters';
+import {
+  readPendingFacebookPages,
+  resolve,
+  syncFacebookAppSubscriptions,
+  syncFacebookPageSubscriptions,
+} from '@relay/adapters';
 import { requireSession } from '@/lib/session';
 import { OAUTH_STATE_COOKIE } from '@/lib/oauth';
 
@@ -29,7 +37,7 @@ export interface FacebookAppFormState {
 }
 
 const FACEBOOK_DEFAULT_SCOPES =
-  'pages_show_list,pages_read_engagement,pages_manage_posts';
+  'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_metadata,pages_messaging,pages_read_user_content,pages_manage_engagement';
 
 export async function saveFacebookApp(
   _prev: FacebookAppFormState,
@@ -81,6 +89,35 @@ export async function connectFacebook(): Promise<{ ok: boolean; url?: string; er
   try {
     const adapter = resolve('facebook');
     const app = await getOAuthAppSecret(session.scope.tenantId, 'facebook');
+    if (!app) {
+      return { ok: false, error: 'Add and save the Meta application before connecting Facebook.' };
+    }
+
+    // Reconnecting an existing Page must request the Messenger/comment scopes
+    // as well as the publishing scopes, even if the app was saved before those
+    // capabilities were enabled in Relay.
+    const requiredScopes = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
+    if (config.FACEBOOK_MESSAGING_ENABLED !== 'false') {
+      requiredScopes.push('pages_messaging', 'pages_manage_metadata');
+    }
+    if (config.FACEBOOK_COMMENTS_ENABLED !== 'false') {
+      requiredScopes.push('pages_read_user_content', 'pages_manage_engagement', 'pages_manage_metadata');
+    }
+    const storedScopes = (app.scopes ?? '')
+      .split(',')
+      .map((scope) => scope.trim())
+      .filter(Boolean);
+    const mergedScopes = [...new Set([...storedScopes, ...requiredScopes])];
+    if (mergedScopes.length !== storedScopes.length) {
+      await saveOAuthApp(session.scope.tenantId, 'facebook', {
+        clientId: app.clientId,
+        clientSecret: app.clientSecret,
+        redirectUri: app.redirectUri,
+        scopes: mergedScopes.join(','),
+      });
+      app.scopes = mergedScopes.join(',');
+    }
+
     const start = await adapter.connect.start(
       { profileId: session.profileId, app: toConnectApp(app) },
       {}
@@ -214,6 +251,131 @@ export async function selectFacebookPage(
     return {
       ok: false,
       error: error instanceof Error ? error.message : 'Could not select the Facebook Page.',
+    };
+  }
+}
+
+/**
+ * Check the Page's Meta webhook subscriptions and merge in the fields Relay
+ * needs for Messenger and public post comments. Existing fields are preserved.
+ */
+export async function repairFacebookWebhooks(
+  accountId: string
+): Promise<{ ok: boolean; message?: string; error?: string }> {
+  const session = await requireSession();
+  try {
+    const account = await getAccount(session.scope, accountId);
+    if (account.platform !== 'facebook') {
+      return { ok: false, error: 'That account is not a Facebook connection.' };
+    }
+    const pageId = account.platformAccountRef ?? '';
+    if (!pageId || pageId.includes(':')) {
+      return { ok: false, error: 'Select an active Facebook Page before repairing webhooks.' };
+    }
+    if (account.status !== 'active') {
+      return { ok: false, error: 'Connect the Facebook Page before repairing webhooks.' };
+    }
+
+    const credential = await readCredential(account.id);
+    const app = await getOAuthAppSecret(session.scope.tenantId, 'facebook').catch(() => null);
+    if (!app) {
+      return { ok: false, error: 'Save the Meta application in Channels → Facebook first.' };
+    }
+    const appSecret = app.clientSecret ?? config.FACEBOOK_APP_SECRET ?? '';
+    const desiredFields: string[] = [];
+    if (config.FACEBOOK_MESSAGING_ENABLED !== 'false') {
+      desiredFields.push(
+        'messages',
+        'message_echoes',
+        'message_deliveries',
+        'message_reads',
+        'messaging_postbacks',
+        'messaging_optins',
+        'messaging_referrals'
+      );
+    }
+    if (config.FACEBOOK_COMMENTS_ENABLED !== 'false') {
+      desiredFields.push('feed');
+    }
+    if (desiredFields.length === 0) {
+      return { ok: false, error: 'Enable Messenger or comments before repairing webhooks.' };
+    }
+    const appDesiredFields = desiredFields.filter((field) =>
+      [
+        'messages',
+        'messaging_postbacks',
+        'message_echoes',
+        'message_deliveries',
+        'message_reads',
+        'feed',
+      ].includes(field)
+    );
+
+    const result = await syncFacebookPageSubscriptions({
+      pageId,
+      pageToken: credential.token,
+      appSecret,
+      appId: app.clientId,
+      desiredFields,
+    });
+
+    let appResult: { active: boolean; fields: string[] } | null = null;
+    let appError: string | null = null;
+    try {
+      const synced = await syncFacebookAppSubscriptions({
+        appId: app.clientId,
+        appSecret,
+        callbackUrl: `${publicBaseUrl()}/api/webhooks/facebook`,
+        verifyToken: config.FACEBOOK_WEBHOOK_VERIFY_TOKEN ?? '',
+        desiredFields: appDesiredFields,
+      });
+      appResult = { active: synced.active, fields: synced.fields };
+    } catch (error) {
+      appError = error instanceof Error ? error.message : 'App-level webhook update failed.';
+    }
+
+    const problems: string[] = [];
+    if (!result.subscribed) {
+      problems.push(
+        `Page is missing fields (current: ${result.fields.join(', ') || 'none'})`
+      );
+    }
+    if (appError) {
+      problems.push(`App-level webhook update failed: ${appError}`);
+    } else if (
+      !appResult?.active ||
+      !appDesiredFields.every((field) => appResult.fields.includes(field))
+    ) {
+      problems.push(
+        `App-level Page webhook is missing fields (current: ${
+          appResult?.fields.join(', ') || 'none'
+        }${appResult && !appResult.active ? ', inactive' : ''})`
+      );
+    }
+
+    await saveFacebookPageSubscription({
+      accountId: account.id,
+      tenantId: session.scope.tenantId,
+      pageId,
+      fields: result.fields,
+      status: problems.length === 0 ? 'subscribed' : 'degraded',
+      lastError: problems.length === 0 ? null : problems.join('; '),
+    });
+    revalidatePath('/channels');
+    if (problems.length > 0) {
+      return { ok: false, error: problems.join('; ') };
+    }
+    return {
+      ok: true,
+      message: `Page webhooks verified: ${result.fields.join(', ')}. App-level Page webhook: ${
+        appResult?.fields.join(', ') ?? 'none'
+      }`,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error ? error.message : 'Could not verify Facebook webhook subscriptions.',
     };
   }
 }

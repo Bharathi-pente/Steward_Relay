@@ -240,7 +240,12 @@ async function applyOne(
         lastMessageAt: event.occurredAt,
         lastMessagePreview: event.message.text ?? null,
         lastCustomerMessageAt:
-          inbound && event.platform === 'whatsapp' ? event.occurredAt : undefined,
+          inbound &&
+          (event.platform === 'whatsapp' ||
+            event.platform === 'facebook' ||
+            event.platform === 'instagram')
+            ? event.occurredAt
+            : undefined,
       });
 
       // An outbound send event may arrive after our placeholder row already
@@ -311,6 +316,36 @@ async function applyOne(
         }).catch((error: unknown) => {
           console.error(
             `[apply] line inbound fan-out failed: ${(error as Error).message}`
+          );
+        });
+      }
+
+      if (inbound && saved.inserted && event.platform === 'instagram') {
+        await emitInstagramInbound({
+          profileId,
+          tenantId,
+          accountId: account.id,
+          conversationId,
+          event,
+          messageId: saved.id,
+        }).catch((error: unknown) => {
+          console.error(
+            `[apply] instagram inbound fan-out failed: ${(error as Error).message}`
+          );
+        });
+      }
+
+      if (inbound && saved.inserted && event.platform === 'facebook') {
+        await emitFacebookInbound({
+          profileId,
+          tenantId,
+          accountId: account.id,
+          conversationId,
+          event,
+          messageId: saved.id,
+        }).catch((error: unknown) => {
+          console.error(
+            `[apply] facebook inbound fan-out failed: ${(error as Error).message}`
           );
         });
       }
@@ -513,6 +548,102 @@ async function emitLineInbound(input: {
   const event = {
     ...base,
     eventId: `evt_line_${input.accountId}_${
+      input.event.message?.ref ?? input.messageId
+    }`,
+    occurredAt: input.event.occurredAt,
+  };
+
+  await fanOut(event, input.tenantId);
+}
+
+async function emitInstagramInbound(input: {
+  profileId: string;
+  tenantId: string;
+  accountId: string;
+  conversationId: string;
+  event: NormalizedEvent;
+  messageId: string;
+}): Promise<void> {
+  const profile = rows<{ external_id: string }>(
+    await db.execute(sql`
+      SELECT external_id FROM profiles WHERE id = ${input.profileId} LIMIT 1
+    `)
+  )[0];
+
+  const base = buildEvent({
+    type: 'message.received',
+    tenant: {
+      profileId: input.profileId,
+      externalId: profile?.external_id ?? '',
+    },
+    channel: { platform: 'instagram', accountId: input.accountId },
+    thread: {
+      id: input.conversationId,
+      platform: 'instagram',
+      ref: input.event.conversation?.ref ?? null,
+    },
+    message: {
+      id: input.messageId,
+      externalId: input.event.message?.ref ?? null,
+      direction: 'inbound',
+      senderId: input.event.conversation?.participant?.platformUserRef ?? null,
+      text: input.event.message?.text ?? '',
+      status: 'received',
+      sentAt: input.event.occurredAt,
+    },
+  });
+
+  const event = {
+    ...base,
+    eventId: `evt_instagram_${input.accountId}_${
+      input.event.message?.ref ?? input.messageId
+    }`,
+    occurredAt: input.event.occurredAt,
+  };
+
+  await fanOut(event, input.tenantId);
+}
+
+async function emitFacebookInbound(input: {
+  profileId: string;
+  tenantId: string;
+  accountId: string;
+  conversationId: string;
+  event: NormalizedEvent;
+  messageId: string;
+}): Promise<void> {
+  const profile = rows<{ external_id: string }>(
+    await db.execute(sql`
+      SELECT external_id FROM profiles WHERE id = ${input.profileId} LIMIT 1
+    `)
+  )[0];
+
+  const base = buildEvent({
+    type: 'message.received',
+    tenant: {
+      profileId: input.profileId,
+      externalId: profile?.external_id ?? '',
+    },
+    channel: { platform: 'facebook', accountId: input.accountId },
+    thread: {
+      id: input.conversationId,
+      platform: 'facebook',
+      ref: input.event.conversation?.ref ?? null,
+    },
+    message: {
+      id: input.messageId,
+      externalId: input.event.message?.ref ?? null,
+      direction: 'inbound',
+      senderId: input.event.conversation?.participant?.platformUserRef ?? null,
+      text: input.event.message?.text ?? '',
+      status: 'received',
+      sentAt: input.event.occurredAt,
+    },
+  });
+
+  const event = {
+    ...base,
+    eventId: `evt_facebook_${input.accountId}_${
       input.event.message?.ref ?? input.messageId
     }`,
     occurredAt: input.event.occurredAt,

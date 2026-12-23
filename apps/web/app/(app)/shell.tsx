@@ -63,6 +63,9 @@ const ICONS: Record<string, string> = {
     'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z ' +
     'M14 2v6h6 M8 13h8 M8 17h6',
   flow: 'M4 7h10 M10 3l4 4-4 4 M20 17H10 M14 13l-4 4 4 4',
+  comments:
+    'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z ' +
+    'M8 9h8 M8 13h5',
 };
 
 function Icon({ name, className }: { name: string; className?: string }) {
@@ -136,6 +139,7 @@ export function AppShell({
       title: 'Operate',
       items: [
         { href: '/inbox', label: 'Inbox', icon: 'inbox' },
+        { href: '/inbox/comments', label: 'Comments', icon: 'comments' },
         { href: '/publish', label: 'Publish', icon: 'publish' },
         { href: '/analytics', label: 'Analytics', icon: 'analytics' },
       ],

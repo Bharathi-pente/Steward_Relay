@@ -16,6 +16,8 @@ export interface OAuthAppView {
   clientId: string;
   redirectUri: string;
   scopes: string | null;
+  configId: string | null;
+  loginMode: string | null;
   hasSecret: boolean;
   hasBotToken: boolean;
 }
@@ -31,6 +33,8 @@ function toView(row: Record<string, unknown>): OAuthAppView {
     clientId: String(row.client_id),
     redirectUri: String(row.redirect_uri),
     scopes: (row.scopes as string | null) ?? null,
+    configId: (row.config_id as string | null) ?? null,
+    loginMode: (row.login_mode as string | null) ?? null,
     hasSecret: Boolean(row.client_secret_envelope),
     hasBotToken: Boolean(row.bot_token_envelope),
   };
@@ -49,7 +53,14 @@ function envelope(value: { ciphertext: Buffer; nonce: Buffer; tag: Buffer; keyRe
 export async function saveOAuthApp(
   tenantId: string,
   platform: string,
-  input: { clientId: string; clientSecret: string; redirectUri: string; scopes?: string | null }
+  input: {
+    clientId: string;
+    clientSecret: string;
+    redirectUri: string;
+    scopes?: string | null;
+    configId?: string | null;
+    loginMode?: string | null;
+  }
 ): Promise<OAuthAppView> {
   const clientId = input.clientId.trim();
   const clientSecret = input.clientSecret.trim();
@@ -76,7 +87,8 @@ export async function saveOAuthApp(
   const saved = rows<Record<string, unknown>>(
     await db.execute(sql`
       INSERT INTO oauth_apps
-        (tenant_id, platform, client_id, client_secret_envelope, redirect_uri, scopes)
+        (tenant_id, platform, client_id, client_secret_envelope, redirect_uri, scopes,
+         config_id, login_mode)
       VALUES (${tenantId}, ${platform}, ${clientId},
               ${JSON.stringify({
                 ciphertext: sealed.ciphertext.toString('base64'),
@@ -84,14 +96,18 @@ export async function saveOAuthApp(
                 tag: sealed.tag.toString('base64'),
                 keyId: sealed.keyRef,
               })}::jsonb,
-              ${redirectUri}, ${input.scopes ?? null})
+              ${redirectUri}, ${input.scopes ?? null},
+              ${input.configId ?? null}, ${input.loginMode ?? null})
       ON CONFLICT (tenant_id, platform) DO UPDATE SET
         client_id = EXCLUDED.client_id,
         client_secret_envelope = EXCLUDED.client_secret_envelope,
         redirect_uri = EXCLUDED.redirect_uri,
         scopes = EXCLUDED.scopes,
+        config_id = EXCLUDED.config_id,
+        login_mode = EXCLUDED.login_mode,
         updated_at = now()
-      RETURNING platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
+      RETURNING platform, client_id, redirect_uri, scopes, config_id, login_mode,
+                client_secret_envelope, bot_token_envelope
     `)
   )[0]!;
 
@@ -118,7 +134,8 @@ export async function saveOAuthAppBotToken(
       UPDATE oauth_apps
       SET bot_token_envelope = ${envelope(sealed)}::jsonb, updated_at = now()
       WHERE tenant_id = ${tenantId} AND platform = ${platform}
-      RETURNING platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
+      RETURNING platform, client_id, redirect_uri, scopes, config_id, login_mode,
+                client_secret_envelope, bot_token_envelope
     `)
   )[0];
 
@@ -138,7 +155,8 @@ export async function getOAuthApp(
 ): Promise<OAuthAppView | null> {
   const found = rows<Record<string, unknown>>(
     await db.execute(sql`
-      SELECT platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
+      SELECT platform, client_id, redirect_uri, scopes, config_id, login_mode,
+             client_secret_envelope, bot_token_envelope
       FROM oauth_apps WHERE tenant_id = ${tenantId} AND platform = ${platform} LIMIT 1
     `)
   )[0];
@@ -153,7 +171,8 @@ export async function getOAuthAppSecret(
 ): Promise<OAuthAppSecret | null> {
   const found = rows<Record<string, unknown>>(
     await db.execute(sql`
-      SELECT platform, client_id, redirect_uri, scopes, client_secret_envelope, bot_token_envelope
+      SELECT platform, client_id, redirect_uri, scopes, config_id, login_mode,
+             client_secret_envelope, bot_token_envelope
       FROM oauth_apps WHERE tenant_id = ${tenantId} AND platform = ${platform} LIMIT 1
     `)
   )[0];
@@ -219,6 +238,10 @@ export interface OAuthConnectApp {
   clientSecret: string;
   redirectUri: string;
   scopes?: string;
+  /** Facebook Login for Business configuration ID (Instagram Unified Login). */
+  configId?: string;
+  /** 'instagram' | 'unified' for Instagram; unused by other connectors. */
+  loginMode?: string;
   /** Operator bot token for Discord; unused by OAuth-only channels. */
   botToken?: string;
 }
@@ -234,6 +257,8 @@ export function toConnectApp(app: OAuthAppSecret | null): OAuthConnectApp | unde
     clientSecret: app.clientSecret,
     redirectUri: app.redirectUri,
     scopes: app.scopes ?? undefined,
+    configId: app.configId ?? undefined,
+    loginMode: app.loginMode ?? undefined,
     botToken: app.botToken,
   };
 }

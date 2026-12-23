@@ -13,12 +13,26 @@ export interface WhatsAppComposerContext {
  * The composer sends through a server action, so the credential never reaches
  * the browser. Status is honest: queued is not delivered.
  */
+export interface FacebookComposerContext {
+  withinWindow: boolean;
+  expiresAt: string | null;
+}
+
+export interface InstagramComposerContext {
+  withinWindow: boolean;
+  expiresAt: string | null;
+}
+
 export function Composer({
   conversationId,
   whatsapp,
+  facebook,
+  instagram,
 }: {
   conversationId: string;
   whatsapp?: WhatsAppComposerContext;
+  facebook?: FacebookComposerContext;
+  instagram?: InstagramComposerContext;
 }) {
   const [text, setText] = useState('');
   const [template, setTemplate] = useState('');
@@ -27,6 +41,30 @@ export function Composer({
 
   const templateRequired = Boolean(whatsapp && !whatsapp.withinWindow);
   const templates = whatsapp?.templates ?? [];
+  const replyChannel = facebook ? 'Facebook' : instagram ? 'Instagram' : null;
+  const replyWindow = facebook ?? instagram;
+
+  if (replyWindow && !replyWindow.withinWindow) {
+    return (
+      <div>
+        <div className="box">
+          <textarea
+            name="text"
+            placeholder={`${replyChannel} 24-hour reply window is closed…`}
+            rows={1}
+            disabled
+          />
+          <button className="btn primary" type="button" disabled>
+            Send
+          </button>
+        </div>
+        <div className="hint">
+          Free-form {replyChannel} replies are blocked outside the 24-hour customer window. Ask the
+          contact to message again.
+        </div>
+      </div>
+    );
+  }
 
   function submit(formData: FormData): void {
     startTransition(async () => {
@@ -128,7 +166,13 @@ export function Composer({
         <div className="hint">
           {whatsapp
             ? '⏎ queue · WhatsApp worker sends with the 24-hour window rechecked'
-            : '⏎ send · ⇧⏎ newline · queued is not delivered'}
+            : replyChannel && replyWindow
+              ? `⏎ send · ${replyChannel} 24-hour window open${
+                  replyWindow.expiresAt
+                    ? ` until ${new Date(replyWindow.expiresAt).toLocaleString()}`
+                    : ''
+                }`
+              : '⏎ send · ⇧⏎ newline · queued is not delivered'}
         </div>
       )}
     </div>

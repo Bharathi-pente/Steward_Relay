@@ -8,6 +8,8 @@ import { YoutubePostCard } from './youtube-post';
 import { BloggerPostCard } from './blogger-post';
 import { MastodonPostCard } from './mastodon-post';
 import { FacebookPostCard } from './facebook-post';
+import { InstagramPostCard } from './instagram-post';
+import { ThreadsPostCard } from './threads-post';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +25,8 @@ const PLATFORM_LABELS: Record<string, string> = {
   blogger: 'Blogger',
   mastodon: 'Mastodon',
   facebook: 'Facebook',
+  instagram: 'Instagram',
+  threads: 'Threads',
   line: 'LINE',
 };
 
@@ -87,17 +91,47 @@ function RecentPosts({ posts, title }: { posts: PostView[]; title: string }) {
                     (post.media?.[0]?.kind === 'video' ? 'Video post' : 'Image post')}
                 </p>
                 <div className="pub-legs">
-                  {post.targets.map((target) => (
-                    <span
-                      key={target.accountId}
-                      className={`pub-leg ${legTone(target.status)}`}
-                      title={target.errorMessage ?? undefined}
-                    >
-                      <span className="dot" aria-hidden="true" />
-                      {platformLabel(target.platform)} · {target.status}
-                      {target.processingStatus ? ` · ${target.processingStatus}` : ''}
-                    </span>
-                  ))}
+                  {post.targets.map((target) => {
+                    const label = (
+                      <>
+                        <span className="dot" aria-hidden="true" />
+                        {platformLabel(target.platform)} · {target.status}
+                        {target.processingStatus ? ` · ${target.processingStatus}` : ''}
+                        {target.warningMessage ? ' · tag skipped' : ''}
+                      </>
+                    );
+                    const openUrl =
+                      target.status === 'published' &&
+                      target.platformUrl &&
+                      /^https?:\/\//i.test(target.platformUrl)
+                        ? target.platformUrl
+                        : null;
+                    const legTitle = target.warningMessage
+                      ? `${target.warningMessage}${openUrl ? ' — click to open the post' : ''}`
+                      : openUrl
+                        ? `Open ${platformLabel(target.platform)} post`
+                        : target.errorMessage ?? undefined;
+                    return openUrl ? (
+                      <a
+                        key={target.accountId}
+                        className={`pub-leg ${legTone(target.status)}`}
+                        href={openUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={legTitle}
+                      >
+                        {label} <span aria-hidden="true">↗</span>
+                      </a>
+                    ) : (
+                      <span
+                        key={target.accountId}
+                        className={`pub-leg ${legTone(target.status)}`}
+                        title={legTitle}
+                      >
+                        {label}
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -133,7 +167,9 @@ export default async function PublishPage() {
       account.platform !== 'youtube' &&
       account.platform !== 'blogger' &&
       account.platform !== 'mastodon' &&
-      account.platform !== 'facebook'
+      account.platform !== 'facebook' &&
+      account.platform !== 'instagram' &&
+      account.platform !== 'threads'
   );
   const messagingOnly = accounts.filter(
     (account) => matrix[account.platform]?.publish !== true
@@ -188,6 +224,30 @@ export default async function PublishPage() {
     }));
   const facebookIds = new Set(facebookAccounts.map((account) => account.id));
 
+  const instagramAccounts = accounts
+    .filter((account) => account.platform === 'instagram')
+    .map((account) => ({
+      id: account.id,
+      label:
+        account.displayName ??
+        (account.username ? `@${account.username}` : `Instagram ${account.platformAccountRef}`),
+      username: account.username,
+      disabled: account.status !== 'active',
+    }));
+  const instagramIds = new Set(instagramAccounts.map((account) => account.id));
+
+  const threadsAccounts = accounts
+    .filter((account) => account.platform === 'threads')
+    .map((account) => ({
+      id: account.id,
+      label:
+        account.displayName ??
+        (account.username ? `@${account.username}` : `Threads ${account.platformAccountRef}`),
+      username: account.username,
+      disabled: account.status !== 'active',
+    }));
+  const threadsIds = new Set(threadsAccounts.map((account) => account.id));
+
   const linkedinPosts = posts.filter((post) =>
     post.targets.some((target) => target.platform === 'linkedin')
   );
@@ -209,6 +269,16 @@ export default async function PublishPage() {
       post.targets.some((target) => target.platform === 'facebook') ||
       post.targets.some((target) => facebookIds.has(target.accountId))
   );
+  const instagramPosts = posts.filter(
+    (post) =>
+      post.targets.some((target) => target.platform === 'instagram') ||
+      post.targets.some((target) => instagramIds.has(target.accountId))
+  );
+  const threadsPosts = posts.filter(
+    (post) =>
+      post.targets.some((target) => target.platform === 'threads') ||
+      post.targets.some((target) => threadsIds.has(target.accountId))
+  );
   const channelPosts = posts.filter((post) =>
     post.targets.some(
       (target) =>
@@ -216,7 +286,9 @@ export default async function PublishPage() {
         target.platform !== 'youtube' &&
         target.platform !== 'blogger' &&
         target.platform !== 'mastodon' &&
-        target.platform !== 'facebook'
+        target.platform !== 'facebook' &&
+        target.platform !== 'instagram' &&
+        target.platform !== 'threads'
     )
   );
 
@@ -257,6 +329,8 @@ export default async function PublishPage() {
             blogger: bloggerPosts.length,
             mastodon: mastodonPosts.length,
             facebook: facebookPosts.length,
+            instagram: instagramPosts.length,
+            threads: threadsPosts.length,
             channels: channelPosts.length,
           }}
           linkedin={
@@ -335,6 +409,18 @@ export default async function PublishPage() {
             <>
               <FacebookPostCard accounts={facebookAccounts} />
               <RecentPosts posts={facebookPosts} title="Facebook posts" />
+            </>
+          }
+          instagram={
+            <>
+              <InstagramPostCard accounts={instagramAccounts} />
+              <RecentPosts posts={instagramPosts} title="Instagram posts" />
+            </>
+          }
+          threads={
+            <>
+              <ThreadsPostCard accounts={threadsAccounts} />
+              <RecentPosts posts={threadsPosts} title="Threads posts" />
             </>
           }
           channels={

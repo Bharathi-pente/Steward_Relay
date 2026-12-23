@@ -2,7 +2,15 @@
 
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 
-export type PublishTab = 'linkedin' | 'youtube' | 'blogger' | 'mastodon' | 'facebook' | 'channels';
+export type PublishTab =
+  | 'linkedin'
+  | 'youtube'
+  | 'blogger'
+  | 'mastodon'
+  | 'facebook'
+  | 'instagram'
+  | 'threads'
+  | 'channels';
 
 const TABS: Array<{ id: PublishTab; label: string }> = [
   { id: 'linkedin', label: 'LinkedIn' },
@@ -10,6 +18,8 @@ const TABS: Array<{ id: PublishTab; label: string }> = [
   { id: 'blogger', label: 'Blogger' },
   { id: 'mastodon', label: 'Mastodon' },
   { id: 'facebook', label: 'Facebook' },
+  { id: 'instagram', label: 'Instagram' },
+  { id: 'threads', label: 'Threads' },
   { id: 'channels', label: 'Channels' },
 ];
 
@@ -20,6 +30,8 @@ export function PublishTabs({
   blogger,
   mastodon,
   facebook,
+  instagram,
+  threads,
   channels,
 }: {
   counts: Record<PublishTab, number>;
@@ -28,6 +40,8 @@ export function PublishTabs({
   blogger: ReactNode;
   mastodon: ReactNode;
   facebook: ReactNode;
+  instagram: ReactNode;
+  threads: ReactNode;
   channels: ReactNode;
 }) {
   const [active, setActive] = useState<PublishTab>('linkedin');
@@ -113,6 +127,24 @@ export function PublishTabs({
         hidden={active !== 'facebook'}
       >
         {facebook}
+      </div>
+      <div
+        id="pub-panel-instagram"
+        role="tabpanel"
+        aria-labelledby="pub-tab-instagram"
+        className="pub-tab-panel"
+        hidden={active !== 'instagram'}
+      >
+        {instagram}
+      </div>
+      <div
+        id="pub-panel-threads"
+        role="tabpanel"
+        aria-labelledby="pub-tab-threads"
+        className="pub-tab-panel"
+        hidden={active !== 'threads'}
+      >
+        {threads}
       </div>
       <div
         id="pub-panel-channels"

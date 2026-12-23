@@ -13,6 +13,12 @@ import {
 } from '@relay/core';
 import { sanitizeBloggerHtml } from '@relay/adapters';
 import { handler, idempotencyKey, requestId } from '@/lib/api-handler';
+import { validateFacebookTagOptions } from '@/lib/facebook-tags';
+import {
+  FACEBOOK_VIDEO_BYTES,
+  facebookVideoContentType,
+  validateFacebookVideoOptions,
+} from '@/lib/facebook-video';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -137,16 +143,246 @@ export const POST = handler(
         });
       }
       if (!(body.content ?? '').trim() && mediaAssetIds.length === 0) {
-        throw Object.assign(new Error('Facebook needs text, a link or images to publish.'), {
+        throw Object.assign(new Error('Facebook needs text, a link, images or a video to publish.'), {
           status: 400,
           code: 'validation',
         });
       }
       if (link && mediaAssetIds.length > 0) {
-        throw Object.assign(new Error('Facebook link posts cannot include image attachments.'), {
+        throw Object.assign(
+          new Error('Facebook link posts cannot include video or image attachments.'),
+          {
+            status: 400,
+            code: 'validation',
+          }
+        );
+      }
+
+      if (mediaAssetIds.length > 0) {
+        const assets = await Promise.all(mediaAssetIds.map((id) => getAsset(scope, id)));
+        const videoAssets = assets.filter(
+          (asset) =>
+            asset.kind === 'video' ||
+            (asset.contentType ?? '').toLowerCase().startsWith('video/')
+        );
+        if (videoAssets.length > 0) {
+          if (videoAssets.length !== 1 || assets.length !== 1) {
+            throw Object.assign(
+              new Error(
+                'Facebook video posts need exactly one MP4 or MOV video and cannot be mixed with images or PDFs.'
+              ),
+              { status: 400, code: 'validation' }
+            );
+          }
+          const video = videoAssets[0]!;
+          if (video.kind !== 'video' || !facebookVideoContentType({ type: video.contentType })) {
+            throw Object.assign(new Error('Facebook accepts MP4 or MOV videos only.'), {
+              status: 400,
+              code: 'validation',
+            });
+          }
+          if (video.bytes > FACEBOOK_VIDEO_BYTES) {
+            throw Object.assign(
+              new Error('Facebook videos must be 50 MB or smaller for this POC.'),
+              { status: 400, code: 'validation' }
+            );
+          }
+          const videoTags = validateFacebookTagOptions({
+            tags: options['facebookTags'],
+            placeId: options['placeId'],
+            hasImages: true,
+          });
+          if (!videoTags.ok) {
+            throw Object.assign(new Error(videoTags.error ?? 'Invalid Facebook tag options.'), {
+              status: 400,
+              code: 'validation',
+            });
+          }
+          if (videoTags.tags.length > 0 || videoTags.placeId) {
+            throw Object.assign(
+              new Error('People tags and Location are not supported on Facebook video posts.'),
+              { status: 400, code: 'validation' }
+            );
+          }
+          const videoOptions = validateFacebookVideoOptions(options);
+          if (!videoOptions.ok) {
+            throw Object.assign(new Error(videoOptions.error ?? 'Invalid Facebook video options.'), {
+              status: 400,
+              code: 'validation',
+            });
+          }
+        } else {
+          const tagCheck = validateFacebookTagOptions({
+            tags: options['facebookTags'],
+            placeId: options['placeId'],
+            hasImages: true,
+          });
+          if (!tagCheck.ok) {
+            throw Object.assign(new Error(tagCheck.error ?? 'Invalid Facebook tag options.'), {
+              status: 400,
+              code: 'validation',
+            });
+          }
+        }
+      } else {
+        const tagCheck = validateFacebookTagOptions({
+          tags: options['facebookTags'],
+          placeId: options['placeId'],
+          hasImages: false,
+        });
+        if (!tagCheck.ok) {
+          throw Object.assign(new Error(tagCheck.error ?? 'Invalid Facebook tag options.'), {
+            status: 400,
+            code: 'validation',
+          });
+        }
+        const videoOptions = validateFacebookVideoOptions(options);
+        if (!videoOptions.ok) {
+          throw Object.assign(new Error(videoOptions.error ?? 'Invalid Facebook video options.'), {
+            status: 400,
+            code: 'validation',
+          });
+        }
+      }
+    }
+
+    if (accounts.some((account) => account.platform === 'instagram')) {
+      if (accounts.some((account) => account.platform !== 'instagram')) {
+        throw Object.assign(
+          new Error('Publish Instagram posts separately from other channels.'),
+          { status: 400, code: 'validation' }
+        );
+      }
+      if ((body.content ?? '').length > 2200) {
+        throw Object.assign(new Error('Instagram captions are limited to 2200 characters.'), {
           status: 400,
           code: 'validation',
         });
+      }
+      if (mediaAssetIds.length === 0) {
+        throw Object.assign(
+          new Error('Instagram needs JPEG images or one MP4/MOV Reel video to publish.'),
+          { status: 400, code: 'validation' }
+        );
+      }
+      const assets = await Promise.all(mediaAssetIds.map((id) => getAsset(scope, id)));
+      const videoAssets = assets.filter(
+        (asset) =>
+          asset.kind === 'video' ||
+          (asset.contentType ?? '').toLowerCase().startsWith('video/')
+      );
+      if (videoAssets.length > 0) {
+        if (assets.length !== 1) {
+          throw Object.assign(
+            new Error('Attach one MP4 or MOV video per Instagram Reel.'),
+            { status: 400, code: 'validation' }
+          );
+        }
+        const asset = videoAssets[0]!;
+        const type = (asset.contentType ?? '').toLowerCase();
+        if (asset.kind !== 'video' || (type !== 'video/mp4' && type !== 'video/quicktime')) {
+          throw Object.assign(new Error('Instagram Reels accept MP4 or MOV video only.'), {
+            status: 400,
+            code: 'validation',
+          });
+        }
+        if (asset.bytes > 50 * 1024 * 1024) {
+          throw Object.assign(
+            new Error('Instagram Reels videos must be 50 MB or smaller for this POC.'),
+            { status: 400, code: 'validation' }
+          );
+        }
+      } else {
+        if (assets.length > 10) {
+          throw Object.assign(new Error('Instagram supports up to 10 images per post.'), {
+            status: 400,
+            code: 'validation',
+          });
+        }
+        for (const asset of assets) {
+          const type = (asset.contentType ?? '').toLowerCase();
+          if (asset.kind !== 'image' || (type !== 'image/jpeg' && type !== 'image/jpg')) {
+            throw Object.assign(new Error('Instagram accepts JPEG images only.'), {
+              status: 400,
+              code: 'validation',
+            });
+          }
+          if (asset.bytes > 8 * 1024 * 1024) {
+            throw Object.assign(new Error('Instagram images must be 8 MB or smaller.'), {
+              status: 400,
+              code: 'validation',
+            });
+          }
+        }
+      }
+    }
+
+    if (accounts.some((account) => account.platform === 'threads')) {
+      if (accounts.some((account) => account.platform !== 'threads')) {
+        throw Object.assign(new Error('Publish Threads posts separately from other channels.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if ([...(body.content ?? '')].length > 500) {
+        throw Object.assign(new Error('Threads posts are limited to 500 characters.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (!(body.content ?? '').trim() && mediaAssetIds.length === 0) {
+        throw Object.assign(new Error('Threads needs text or media to publish.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (mediaAssetIds.length > 20) {
+        throw Object.assign(new Error('Threads allows up to 20 media items per post.'), {
+          status: 400,
+          code: 'validation',
+        });
+      }
+      if (mediaAssetIds.length > 0) {
+        const assets = await Promise.all(mediaAssetIds.map((id) => getAsset(scope, id)));
+        let videoCount = 0;
+        for (const asset of assets) {
+          const type = (asset.contentType ?? '').toLowerCase();
+          if (asset.kind === 'image' && (type === 'image/jpeg' || type === 'image/jpg' || type === 'image/png')) {
+            if (asset.bytes > 8 * 1024 * 1024) {
+              throw Object.assign(new Error('Threads images must be 8 MB or smaller.'), {
+                status: 400,
+                code: 'validation',
+              });
+            }
+            continue;
+          }
+          if (asset.kind === 'video' && (type === 'video/mp4' || type === 'video/quicktime')) {
+            videoCount += 1;
+            if (asset.bytes > 50 * 1024 * 1024) {
+              throw Object.assign(
+                new Error('Threads videos must be 50 MB or smaller for this POC.'),
+                { status: 400, code: 'validation' }
+              );
+            }
+            continue;
+          }
+          throw Object.assign(
+            new Error('Threads accepts JPEG/PNG images or MP4/MOV video only (no PDFs).'),
+            { status: 400, code: 'validation' }
+          );
+        }
+        if (videoCount > 1) {
+          throw Object.assign(new Error('Threads supports one video per post in Relay.'), {
+            status: 400,
+            code: 'validation',
+          });
+        }
+        if (videoCount === 1 && assets.length > 1) {
+          throw Object.assign(
+            new Error('Threads carousels support images only in Relay; publish a video by itself.'),
+            { status: 400, code: 'validation' }
+          );
+        }
       }
     }
 

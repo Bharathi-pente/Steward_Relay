@@ -25,6 +25,16 @@ import {
   type FacebookAccountView,
   type FacebookAppView,
 } from './facebook-panel';
+import {
+  InstagramPanel,
+  type InstagramAccountView,
+  type InstagramAppView,
+} from './instagram-panel';
+import {
+  ThreadsPanel,
+  type ThreadsAccountView,
+  type ThreadsAppView,
+} from './threads-panel';
 
 /**
  * Channels board.
@@ -45,6 +55,8 @@ type ChannelKey =
   | 'blogger'
   | 'mastodon'
   | 'facebook'
+  | 'instagram'
+  | 'threads'
   | 'line'
   | 'whatsapp';
 
@@ -124,6 +136,10 @@ const MARKS: Record<ChannelKey, CSSProperties> = {
   blogger: { background: 'linear-gradient(135deg, #f57c00, #e65100)' },
   mastodon: { background: 'linear-gradient(135deg, #6364ff, #563acc)' },
   facebook: { background: 'linear-gradient(135deg, #1877f2, #0b5fce)' },
+  instagram: {
+    background: 'linear-gradient(135deg, #f58529, #dd2a7b 55%, #8134af)',
+  },
+  threads: { background: 'linear-gradient(135deg, #111111, #3a3a3a)' },
   line: { background: 'linear-gradient(135deg, #06c755, #06a34a)' },
   whatsapp: { background: 'linear-gradient(135deg, #25d366, #128c7e)' },
 };
@@ -139,6 +155,8 @@ const MARK_LABEL: Record<ChannelKey, string> = {
   blogger: 'BG',
   mastodon: 'MA',
   facebook: 'FB',
+  instagram: 'IG',
+  threads: 'TH',
   line: 'LN',
   whatsapp: 'WA',
 };
@@ -167,6 +185,13 @@ export function ChannelsBoard({
   facebook,
   facebookApp,
   facebookRedirect,
+  instagram,
+  instagramApp,
+  instagramRedirect,
+  instagramWebhookUrl,
+  threads,
+  threadsApp,
+  threadsRedirect,
   initialOpen,
   line,
   whatsapp,
@@ -196,6 +221,13 @@ export function ChannelsBoard({
   facebook: FacebookAccountView[];
   facebookApp: FacebookAppView;
   facebookRedirect: string;
+  instagram: InstagramAccountView[];
+  instagramApp: InstagramAppView;
+  instagramRedirect: string;
+  instagramWebhookUrl: string;
+  threads: ThreadsAccountView[];
+  threadsApp: ThreadsAppView;
+  threadsRedirect: string;
   initialOpen?: ChannelKey | null;
   line: LineAccountView[];
   whatsapp: WhatsAppAccountView[];
@@ -323,6 +355,31 @@ export function ChannelsBoard({
           ? { label: 'ready to connect', tone: 'info' }
           : { label: 'app not configured', tone: 'warn' };
 
+  const igActive = instagram.filter(
+    (account) => account.status === 'active' && !account.pending
+  ).length;
+  const igPending = instagram.some((account) => account.pending);
+  const igStatus: Tone =
+    igActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : igPending
+        ? { label: 'choose an account', tone: 'warn' }
+        : instagram.length > 0
+          ? { label: 'needs reconnect', tone: 'warn' }
+          : instagramApp.configured
+            ? { label: 'ready to connect', tone: 'info' }
+            : { label: 'app not configured', tone: 'warn' };
+
+  const thActive = threads.filter((account) => account.status === 'active').length;
+  const thStatus: Tone =
+    thActive > 0
+      ? { label: 'connected', tone: 'ok' }
+      : threads.length > 0
+        ? { label: 'needs reconnect', tone: 'warn' }
+        : threadsApp.configured
+          ? { label: 'ready to connect', tone: 'info' }
+          : { label: 'app not configured', tone: 'warn' };
+
   const lineActive = line.filter((account) => account.status === 'active').length;
   const lineVerified = line.filter((account) => account.webhookVerifiedAt).length;
   const lineStatus: Tone =
@@ -354,6 +411,12 @@ export function ChannelsBoard({
     blogger: { name: 'Blogger', subtitle: 'Article publishing', status: bgStatus },
     mastodon: { name: 'Mastodon', subtitle: 'Instance publishing', status: maStatus },
     facebook: { name: 'Facebook', subtitle: 'Page publishing', status: fbStatus },
+    instagram: {
+      name: 'Instagram',
+      subtitle: 'Professional accounts · publishing',
+      status: igStatus,
+    },
+    threads: { name: 'Threads', subtitle: 'Profile publishing', status: thStatus },
     line: { name: 'LINE', subtitle: 'Messaging API · text only', status: lineStatus },
     whatsapp: {
       name: 'WhatsApp',
@@ -580,6 +643,54 @@ export function ChannelsBoard({
         />
 
         <Tile
+          mark="IG"
+          markStyle={MARKS.instagram}
+          name="Instagram"
+          subtitle="Professional accounts · publishing"
+          status={igStatus}
+          description={
+            igActive > 0
+              ? `Publishing photos, Reels and carousels to ${plural(igActive, 'Instagram account')}.`
+              : igPending
+                ? 'Meta login completed. Choose which Instagram account(s) to activate in this panel.'
+                : instagram.length > 0
+                  ? 'Reconnect the Instagram professional account to restore publishing.'
+                  : instagramApp.configured
+                    ? 'Connect an Instagram professional account through Meta login.'
+                    : 'Add your Instagram app credentials in this panel.'
+          }
+          stats={[
+            ['Accounts', String(igActive)],
+            ['Active', String(igActive)],
+            ['App', instagramApp.configured ? 'configured' : 'not configured'],
+          ]}
+          onOpen={() => setOpen('instagram')}
+        />
+
+        <Tile
+          mark="TH"
+          markStyle={MARKS.threads}
+          name="Threads"
+          subtitle="Profile publishing"
+          status={thStatus}
+          description={
+            thActive > 0
+              ? `Publishing text, images, video and carousels to ${plural(thActive, 'Threads profile')}.`
+              : threads.length > 0
+                ? 'Reconnect the Threads profile to restore publishing.'
+                : threadsApp.configured
+                  ? 'Connect a Threads profile through Meta OAuth.'
+                  : 'Add your Threads App ID and App Secret in this panel.'
+          }
+          stats={[
+            ['Profiles', String(thActive)],
+            ['Active', String(thActive)],
+            ['App', threadsApp.configured ? 'configured' : 'not configured'],
+          ]}
+          onOpen={() => setOpen('threads')}
+        />
+
+        <Tile
           mark="LN"
           markStyle={MARKS.line}
           name="LINE"
@@ -705,6 +816,21 @@ export function ChannelsBoard({
                   accounts={facebook}
                   app={facebookApp}
                   suggestedRedirect={facebookRedirect}
+                />
+              ) : null}
+              {open === 'instagram' ? (
+                <InstagramPanel
+                  accounts={instagram}
+                  app={instagramApp}
+                  suggestedRedirect={instagramRedirect}
+                  webhookUrl={instagramWebhookUrl}
+                />
+              ) : null}
+              {open === 'threads' ? (
+                <ThreadsPanel
+                  accounts={threads}
+                  app={threadsApp}
+                  suggestedRedirect={threadsRedirect}
                 />
               ) : null}
               {open === 'line' ? <LinePanel accounts={line} /> : null}

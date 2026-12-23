@@ -15,6 +15,8 @@ import { handleTelegramWebhook } from './telegram-webhook';
 import { handleImessageWebhook } from './imessage-webhook';
 import { handleLineWebhook } from './line-webhook';
 import { handleWhatsAppWebhook } from './whatsapp-webhook';
+import { handleFacebookWebhook, verifyFacebookChallenge } from './facebook-webhook';
+import { handleInstagramWebhook, verifyInstagramChallenge } from './instagram-webhook';
 
 /**
  * Ingress does exactly one thing: verify, dedupe, enqueue, acknowledge.
@@ -272,6 +274,61 @@ app.post('/api/webhooks/whatsapp', rawBody, (req, res) => {
       `${new Date().toISOString()} [whatsapp] status=${result.status} ` +
         `signature=${signature ? 'present' : 'missing'}`
     );
+    res.status(result.status).json(result.body);
+  });
+});
+
+// Facebook Page webhooks (Messenger). Verification is GET with the verify token;
+// signed POST events are persisted and enqueued for the worker.
+app.get('/api/webhooks/facebook', (req, res) => {
+  const result = verifyFacebookChallenge(
+    req.query as Record<string, unknown>,
+    config.FACEBOOK_WEBHOOK_VERIFY_TOKEN
+  );
+  if (result.ok && result.challenge) {
+    res.status(200).type('text/plain').send(result.challenge);
+    return;
+  }
+  res.status(403).json({ error: 'verification failed' });
+});
+
+// Instagram professional-account webhooks (DMs + public comments).
+app.get('/api/webhooks/instagram', (req, res) => {
+  const result = verifyInstagramChallenge(
+    req.query as Record<string, unknown>,
+    config.INSTAGRAM_WEBHOOK_VERIFY_TOKEN
+  );
+  if (result.ok && result.challenge) {
+    res.status(200).type('text/plain').send(result.challenge);
+    return;
+  }
+  res.status(403).json({ error: 'verification failed' });
+});
+
+app.post('/api/webhooks/instagram', rawBody, (req, res) => {
+  if (tooLarge(req)) {
+    res.status(413).json({ error: 'payload too large' });
+    return;
+  }
+  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const signature = req.header('x-hub-signature-256');
+  void handleInstagramWebhook(raw, signature).then((result) => {
+    console.log(
+      `${new Date().toISOString()} [instagram] status=${result.status} ` +
+        `signature=${signature ? 'present' : 'missing'}`
+    );
+    res.status(result.status).json(result.body);
+  });
+});
+
+app.post('/api/webhooks/facebook', rawBody, (req, res) => {
+  if (tooLarge(req)) {
+    res.status(413).json({ error: 'payload too large' });
+    return;
+  }
+  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const signature = req.header('x-hub-signature-256');
+  void handleFacebookWebhook(raw, signature).then((result) => {
     res.status(result.status).json(result.body);
   });
 });

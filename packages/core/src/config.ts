@@ -101,6 +101,28 @@ const schema = z.object({
   FACEBOOK_COMMENTS_ENABLED: z.enum(['true', 'false']).optional(),
   FACEBOOK_VIDEO_ENABLED: z.enum(['true', 'false']).optional(),
 
+  /** Instagram connector (Instagram API with Instagram Login). Optional. */
+  INSTAGRAM_ENABLED: z.enum(['true', 'false']).optional(),
+  INSTAGRAM_APP_ID: z.string().optional(),
+  INSTAGRAM_APP_SECRET: z.string().optional(),
+  INSTAGRAM_GRAPH_API_VERSION: z.string().optional(),
+  INSTAGRAM_REDIRECT_URI: z.string().url().optional(),
+  INSTAGRAM_SCOPES: z.string().optional(),
+  /** 'unified' = Facebook Login for Business; 'instagram' = standalone Instagram Login. */
+  INSTAGRAM_LOGIN_MODE: z.enum(['instagram', 'unified']).optional(),
+  /** Facebook Login for Business configuration ID (non-secret) for Unified Login. */
+  INSTAGRAM_LOGIN_CONFIG_ID: z.string().optional(),
+  INSTAGRAM_WEBHOOK_VERIFY_TOKEN: z.string().optional(),
+  INSTAGRAM_MESSAGING_ENABLED: z.enum(['true', 'false']).optional(),
+  INSTAGRAM_COMMENTS_ENABLED: z.enum(['true', 'false']).optional(),
+
+  /**
+   * HMAC secret for short-lived public media URLs (Instagram fetches images
+   * from Meta's servers without a Relay session). Falls back to a key derived
+   * from AUTH_SECRET so a single-instance deployment works without extra setup.
+   */
+  MEDIA_PUBLIC_SECRET: z.string().optional(),
+
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
   ANALYTICS_CONCURRENCY: z.coerce.number().int().positive().default(5),
   INGRESS_PORT: z.coerce.number().int().positive().default(4000),

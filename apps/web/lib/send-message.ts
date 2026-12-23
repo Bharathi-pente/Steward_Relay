@@ -1,7 +1,11 @@
 import {
   assertConversationSendable,
+  config,
   emitOutboundEvent,
+  facebookConversationWindow,
+  instagramConversationWindow,
   findOutgoingByBody,
+  getOAuthAppSecret,
   insertOutboundPlaceholder,
   readCredential,
   recordUsage,
@@ -43,6 +47,20 @@ export async function sendConversationMessage(input: {
   // the placeholder so a refused send leaves no queued row behind.
   await assertConversationSendable(scope, conversation.id);
 
+  // Facebook Messenger and Instagram DMs only allow free-form replies inside
+  // the 24-hour customer-service window measured from the last inbound message.
+  if (conversation.platform === 'facebook' || conversation.platform === 'instagram') {
+    const windowState =
+      conversation.platform === 'facebook'
+        ? await facebookConversationWindow(conversation.id)
+        : await instagramConversationWindow(conversation.id);
+    if (!windowState.withinWindow) {
+      throw new Error(
+        `${conversation.platform === 'facebook' ? 'Facebook' : 'Instagram'} 24-hour reply window is closed. Ask the contact to message again before replying.`
+      );
+    }
+  }
+
   const placeholderId = await insertOutboundPlaceholder({
     conversationId: conversation.id,
     accountId: conversation.accountId,
@@ -60,6 +78,18 @@ export async function sendConversationMessage(input: {
       (conversation.participant['handle'] as string | undefined) ||
       conversation.id;
 
+    let extra = credential.extra;
+    if (conversation.platform === 'facebook') {
+      // appsecret_proof is required for Page token calls. Load the secret into
+      // memory from the tenant's stored OAuth app when it is not already present.
+      let appSecret = String(extra?.facebookAppSecret ?? '');
+      if (!appSecret) {
+        const app = await getOAuthAppSecret(scope.tenantId, 'facebook').catch(() => null);
+        appSecret = app?.clientSecret ?? config.FACEBOOK_APP_SECRET ?? '';
+      }
+      if (appSecret) extra = { ...(extra ?? {}), facebookAppSecret: appSecret };
+    }
+
     const sent = await adapter.inbox!.send(
       {
         id: conversation.accountId,
@@ -71,7 +101,7 @@ export async function sendConversationMessage(input: {
         refreshToken: credential.refreshToken,
         accountRef: credential.accountRef,
         expiresAt: credential.expiresAt,
-        extra: credential.extra,
+        extra,
       },
       { ref: handle },
       { text },

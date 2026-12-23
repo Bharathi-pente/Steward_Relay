@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db, row, rows } from '../db/client';
+import { config } from '../config';
 import type { Scope } from './scope';
 import { NotFoundError } from './profiles';
 
@@ -243,6 +244,61 @@ export async function storeDocumentUpload(input: {
   `);
 
   return { ...asset, storageKey, publicUrl };
+}
+
+/** Derive the media URL signing key; explicit env wins, AUTH_SECRET fallback. */
+function mediaPublicSecret(): string {
+  const explicit = config.MEDIA_PUBLIC_SECRET?.trim();
+  if (explicit) return explicit;
+  return crypto
+    .createHmac('sha256', config.AUTH_SECRET)
+    .update('relay-media-public-v1')
+    .digest('hex');
+}
+
+/** Create a short-lived signed URL for providers that fetch media server-side. */
+export function signedMediaPublicUrl(assetId: string, ttlSeconds = 900): string {
+  const expires = Math.floor(Date.now() / 1000) + Math.max(60, Math.floor(ttlSeconds));
+  const signature = crypto
+    .createHmac('sha256', mediaPublicSecret())
+    .update(`${assetId}.${expires}`)
+    .digest('hex');
+  const base = config.APP_URL.replace(/\/+$/, '');
+  return `${base}/api/media/public/${encodeURIComponent(assetId)}?expires=${expires}&signature=${signature}`;
+}
+
+/** Constant-time verification of a signed public media URL. */
+export function verifyMediaPublicSignature(
+  assetId: string,
+  expiresRaw: string | null | undefined,
+  signature: string | null | undefined
+): boolean {
+  if (!expiresRaw || !signature || !/^\d+$/.test(expiresRaw)) return false;
+  const expires = Number(expiresRaw);
+  if (!Number.isFinite(expires) || expires < Math.floor(Date.now() / 1000)) return false;
+  if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
+  const expected = crypto
+    .createHmac('sha256', mediaPublicSecret())
+    .update(`${assetId}.${expires}`)
+    .digest();
+  const provided = Buffer.from(signature, 'hex');
+  return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+}
+
+/** Read bytes for a signed public media request (no tenant session involved). */
+export async function readPublicAsset(
+  assetId: string
+): Promise<{ bytes: Buffer; contentType: string } | null> {
+  const result = await db.execute(sql`
+    SELECT ma.content_type, mb.data
+    FROM media_assets ma
+    JOIN media_blobs mb ON mb.asset_id = ma.id
+    WHERE ma.id = ${assetId} AND ma.status <> 'deleted'
+    LIMIT 1
+  `);
+  const found = rows<{ content_type: string; data: Buffer }>(result)[0];
+  if (!found || !found.data) return null;
+  return { bytes: Buffer.from(found.data), contentType: found.content_type };
 }
 
 export async function readAssetBytes(assetId: string): Promise<Buffer | null> {

@@ -197,6 +197,37 @@ export {
   type MastodonAppSecret,
 } from './services/mastodon';
 export {
+  resolveFacebookWebhookAccount,
+  recordFacebookWebhookQuarantine,
+  verifyFacebookWebhookSignature,
+  saveFacebookPageSubscription,
+  getFacebookPageSubscription,
+  facebookConversationWindow,
+  applyFacebookCommentEvent,
+  importFacebookComments,
+  listFacebookComments,
+  getFacebookComment,
+  type FacebookWebhookAccount,
+  type FacebookPageSubscriptionView,
+  type FacebookCommentEvent,
+  type FacebookCommentImportRecord,
+  type FacebookCommentView,
+} from './services/facebook';
+export {
+  resolveInstagramWebhookAccount,
+  verifyInstagramWebhookSignature,
+  recordInstagramWebhookQuarantine,
+  saveInstagramWebhookSubscription,
+  getInstagramWebhookSubscription,
+  instagramConversationWindow,
+  applyInstagramCommentEvent,
+  listInstagramComments,
+  getInstagramComment,
+  type InstagramWebhookAccount,
+  type InstagramCommentEvent,
+  type InstagramCommentView,
+} from './services/instagram';
+export {
   createPost,
   getPost,
   listPosts,
@@ -214,11 +245,24 @@ export {
   type DueLeg,
 } from './services/publishing';
 export {
+  getThreadsPublishState,
+  saveThreadsPublishState,
+  upsertThreadsReply,
+  listThreadsReplies,
+  getThreadsReply,
+  listThreadsReplyTargets,
+  type ThreadsPublishState,
+  type ThreadsReplyView,
+} from './services/threads';
+export {
   recordUpload,
   storeUpload,
   storeVideoUpload,
   storeDocumentUpload,
   readAssetBytes,
+  readPublicAsset,
+  signedMediaPublicUrl,
+  verifyMediaPublicSignature,
   getAsset,
   assertMediaOwned,
   promoteAsset,

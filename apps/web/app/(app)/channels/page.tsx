@@ -22,6 +22,8 @@ import type { YoutubeAccountView } from './youtube-panel';
 import type { BloggerAccountView } from './blogger-panel';
 import type { MastodonAccountView } from './mastodon-panel';
 import type { FacebookAccountView } from './facebook-panel';
+import type { InstagramAccountView } from './instagram-panel';
+import type { ThreadsAccountView } from './threads-panel';
 import type { LineAccountView } from './line-panel';
 import type { WhatsAppAccountView } from './whatsapp-panel';
 import { ChannelsBoard } from './channels-board';
@@ -47,12 +49,25 @@ export default async function ChannelsPage({
     blogger?: string;
     mastodon?: string;
     facebook?: string;
+    instagram?: string;
+    threads?: string;
     reason?: string;
     accountId?: string;
   }>;
 }) {
   const session = await requireSession();
-  const { linkedin, slack, discord, youtube, blogger, mastodon, facebook, reason } = await searchParams;
+  const {
+    linkedin,
+    slack,
+    discord,
+    youtube,
+    blogger,
+    mastodon,
+    facebook,
+    instagram,
+    threads,
+    reason,
+  } = await searchParams;
 
   // Disconnected rows must be listed too: their bot id stays reserved, so this
   // page is the only place a reconnect can be offered.
@@ -244,6 +259,29 @@ export default async function ChannelsPage({
       pending: account.platformAccountRef.endsWith(':unselected'),
     }));
 
+  const instagramAccounts: InstagramAccountView[] = accounts
+    .filter((account) => account.platform === 'instagram')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      username: account.username,
+      instagramUserId: account.platformAccountRef,
+      needsReconnect: account.needsReconnect,
+      pending: account.platformAccountRef.endsWith(':unselected'),
+    }));
+
+  const threadsAccounts: ThreadsAccountView[] = accounts
+    .filter((account) => account.platform === 'threads')
+    .map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      status: account.status,
+      username: account.username,
+      threadsUserId: account.platformAccountRef,
+      needsReconnect: account.needsReconnect,
+    }));
+
   const lineAccounts: LineAccountView[] = accounts
     .filter((account) => account.platform === 'line')
     .map((account) => ({
@@ -279,13 +317,16 @@ export default async function ChannelsPage({
     }))
   );
 
-  const [slackApp, discordApp, youtubeApp, bloggerApp, facebookApp] = await Promise.all([
-    getOAuthApp(session.scope.tenantId, 'slack'),
-    getOAuthApp(session.scope.tenantId, 'discord'),
-    getOAuthApp(session.scope.tenantId, 'youtube'),
-    getOAuthApp(session.scope.tenantId, 'blogger'),
-    getOAuthApp(session.scope.tenantId, 'facebook'),
-  ]);
+  const [slackApp, discordApp, youtubeApp, bloggerApp, facebookApp, instagramApp, threadsApp] =
+    await Promise.all([
+      getOAuthApp(session.scope.tenantId, 'slack'),
+      getOAuthApp(session.scope.tenantId, 'discord'),
+      getOAuthApp(session.scope.tenantId, 'youtube'),
+      getOAuthApp(session.scope.tenantId, 'blogger'),
+      getOAuthApp(session.scope.tenantId, 'facebook'),
+      getOAuthApp(session.scope.tenantId, 'instagram'),
+      getOAuthApp(session.scope.tenantId, 'threads'),
+    ]);
 
   const slackConfigured =
     Boolean(slackApp) ||
@@ -328,6 +369,18 @@ export default async function ChannelsPage({
         process.env.FACEBOOK_REDIRECT_URI
     );
 
+  const instagramConfigured =
+    Boolean(instagramApp) ||
+    Boolean(
+      process.env.INSTAGRAM_APP_ID &&
+        process.env.INSTAGRAM_APP_SECRET &&
+        process.env.INSTAGRAM_REDIRECT_URI
+    );
+
+  const threadsConfigured =
+    Boolean(threadsApp) ||
+    Boolean(process.env.THREADS_APP_ID && process.env.THREADS_APP_SECRET);
+
   const appUrl = process.env.APP_URL ?? '';
   const baseUrl = appUrl.replace(/\/$/, '');
   const suggestedRedirect = appUrl.startsWith('https://')
@@ -348,6 +401,13 @@ export default async function ChannelsPage({
   const facebookRedirect = appUrl.startsWith('https://')
     ? `${baseUrl}/api/v1/connect/facebook/callback`
     : '';
+  const instagramRedirect = appUrl.startsWith('https://')
+    ? `${baseUrl}/api/v1/connect/instagram/callback`
+    : '';
+  const threadsRedirect = appUrl.startsWith('https://')
+    ? `${baseUrl}/api/v1/connect/threads/callback`
+    : '';
+  const instagramWebhookUrl = `${publicBaseUrl()}/api/webhooks/instagram`;
 
   // Slack events are received by the ingress, not the web app.
   const slackEventsUrl = `${publicBaseUrl()}/api/webhooks/slack`;
@@ -367,6 +427,8 @@ export default async function ChannelsPage({
           bloggerAccounts.length === 0 &&
           mastodonAccounts.length === 0 &&
           facebookAccounts.length === 0 &&
+          instagramAccounts.length === 0 &&
+          threadsAccounts.length === 0 &&
           lineAccounts.length === 0 &&
           whatsappAccounts.length === 0
             ? 'Nothing connected yet'
@@ -387,6 +449,8 @@ export default async function ChannelsPage({
                 bloggerAccounts.length > 0 ? `Blogger ${bloggerAccounts.length}` : null,
                 mastodonAccounts.length > 0 ? `Mastodon ${mastodonAccounts.length}` : null,
                 facebookAccounts.length > 0 ? `Facebook ${facebookAccounts.length}` : null,
+                instagramAccounts.length > 0 ? `Instagram ${instagramAccounts.length}` : null,
+                threadsAccounts.length > 0 ? `Threads ${threadsAccounts.length}` : null,
                 lineAccounts.length > 0 ? `LINE ${lineAccounts.length}` : null,
                 whatsappAccounts.length > 0 ? `WhatsApp ${whatsappAccounts.length}` : null,
               ]
@@ -494,6 +558,42 @@ export default async function ChannelsPage({
         </div>
       ) : null}
 
+      {instagram === 'pick' ? (
+        <div className="note info" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            Unified Login completed. Choose which shared Instagram professional account(s) to
+            activate in the Instagram panel.
+          </span>
+        </div>
+      ) : null}
+      {instagram === 'connected' ? (
+        <div className="note ok" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Instagram connected. You can publish from Publish → Instagram.</span>
+        </div>
+      ) : null}
+      {instagram === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            Instagram connection failed ({reason ?? 'unknown'}). Nothing was saved — check the
+            Instagram App ID/Secret, redirect URI and Instagram Login scopes.
+          </span>
+        </div>
+      ) : null}
+
+      {threads === 'connected' ? (
+        <div className="note ok" style={{ marginBottom: 'var(--s4)' }}>
+          <span>Threads connected. You can publish from Publish → Threads.</span>
+        </div>
+      ) : null}
+      {threads === 'error' ? (
+        <div className="note" style={{ marginBottom: 'var(--s4)' }}>
+          <span>
+            Threads connection failed ({reason ?? 'unknown'}). Nothing was saved — check the Threads
+            App ID/Secret, redirect URI and tester access.
+          </span>
+        </div>
+      ) : null}
+
       <ChannelsBoard
         telegram={channels}
         imessage={imessage}
@@ -543,6 +643,24 @@ export default async function ChannelsPage({
           redirectUri: facebookApp?.redirectUri,
         }}
         facebookRedirect={facebookRedirect}
+        instagram={instagramAccounts}
+        instagramApp={{
+          configured: instagramConfigured,
+          clientId: instagramApp?.clientId ?? process.env.INSTAGRAM_APP_ID,
+          redirectUri: instagramApp?.redirectUri ?? process.env.INSTAGRAM_REDIRECT_URI,
+          configId: instagramApp?.configId ?? process.env.INSTAGRAM_LOGIN_CONFIG_ID ?? null,
+          loginMode: instagramApp?.loginMode ?? process.env.INSTAGRAM_LOGIN_MODE ?? null,
+        }}
+        instagramRedirect={instagramRedirect}
+        instagramWebhookUrl={instagramWebhookUrl}
+        threads={threadsAccounts}
+        threadsApp={{
+          configured: threadsConfigured,
+          clientId: threadsApp?.clientId ?? process.env.THREADS_APP_ID,
+          redirectUri: threadsApp?.redirectUri ?? process.env.THREADS_REDIRECT_URI,
+          scopes: threadsApp?.scopes ?? process.env.THREADS_SCOPES,
+        }}
+        threadsRedirect={threadsRedirect}
         initialOpen={
           blogger === 'pick'
             ? 'blogger'
@@ -550,7 +668,11 @@ export default async function ChannelsPage({
               ? 'mastodon'
               : facebook === 'pick' || facebook === 'error'
                 ? 'facebook'
-                : null
+                : instagram === 'pick' || instagram === 'error'
+                  ? 'instagram'
+                  : threads === 'connected' || threads === 'error'
+                    ? 'threads'
+                    : null
         }
         line={lineAccounts}
         whatsapp={whatsappAccounts}

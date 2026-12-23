@@ -23,7 +23,9 @@ export type PlatformKey =
   | 'line'
   | 'blogger'
   | 'mastodon'
-  | 'facebook';
+  | 'facebook'
+  | 'instagram'
+  | 'threads';
 
 export interface AdapterCapabilities {
   publish: boolean;
@@ -108,6 +110,8 @@ export interface PublishResult {
   platformPostRef?: string;
   platformUrl?: string;
   error?: { code: string; message: string };
+  /** Published successfully, but a secondary action (e.g. tagging) was skipped. */
+  warning?: { code: string; message: string };
 }
 
 export interface Participant {
@@ -208,6 +212,11 @@ export interface PostTarget {
   content?: string;
   /** Channel-specific settings, e.g. LinkedIn visibility. */
   options?: Record<string, unknown>;
+  /**
+   * Optional progress persistence hook supplied by the worker. Threads uses it
+   * to save container/post IDs so retries can resume or reconcile safely.
+   */
+  onProgress?: (state: Record<string, unknown>) => Promise<void>;
 }
 
 export interface ResolvedMedia {
@@ -240,6 +249,10 @@ export interface ConnectCtx {
     clientSecret: string;
     redirectUri: string;
     scopes?: string;
+    /** Facebook Login for Business configuration ID (Instagram Unified Login). */
+    configId?: string;
+    /** 'instagram' | 'unified' for Instagram; unused by other connectors. */
+    loginMode?: string;
     /** Operator bot token (Discord). */
     botToken?: string;
   };
@@ -352,6 +365,12 @@ export interface PlatformAdapter {
       conv: RawConversation,
       cursor?: string
     ): Promise<Page<RawMessage>>;
+    /** Resolve a Messenger PSID / Instagram IGSID to a display profile. */
+    lookupParticipant?(
+      acct: Account,
+      cred: Credential,
+      participantRef: string
+    ): Promise<Participant | null>;
     /**
      * Incremental provider log, when the platform exposes one. The cursor is
      * opaque and only advanced after the items are durably ingested.

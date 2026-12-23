@@ -143,6 +143,10 @@ cloudflared tunnel --url http://localhost:3000`}</Code>
           <li>
             <Link href="/docs/linkedin">LinkedIn</Link> — publishing only.
           </li>
+          <li>
+            <Link href="/docs/instagram">Instagram</Link> — professional account photo/carousel
+            publishing, public comments and DMs.
+          </li>
         </ul>
       </Section>
 

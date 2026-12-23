@@ -8,13 +8,14 @@ import {
   finishFacebookSelection,
   listFacebookPagesForAccount,
   removeFacebookApp,
+  repairFacebookWebhooks,
   saveFacebookApp,
   selectFacebookPage,
   type FacebookAppFormState,
 } from './facebook-actions';
 
 const FACEBOOK_DEFAULT_SCOPES =
-  'pages_show_list,pages_read_engagement,pages_manage_posts';
+  'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_metadata,pages_messaging,pages_read_user_content,pages_manage_engagement';
 
 export interface FacebookAccountView {
   id: string;
@@ -43,6 +44,9 @@ export function FacebookPanel({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState<string | null>(null);
+  const [webhookMessage, setWebhookMessage] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
   const [editing, setEditing] = useState(!app.configured);
   const [formState, formAction, saving] = useActionState<FacebookAppFormState, FormData>(
     saveFacebookApp,
@@ -330,6 +334,25 @@ export function FacebookPanel({
                 >
                   {account.needsReconnect ? 'needs reconnect' : account.status}
                 </span>
+                {account.status === 'active' ? (
+                  <button
+                    className="btn sm"
+                    disabled={pending}
+                    onClick={() =>
+                      startTransition(async () => {
+                        setWebhookMessage(null);
+                        const result = await repairFacebookWebhooks(account.id);
+                        setWebhookMessage({
+                          ok: result.ok,
+                          text: result.message ?? result.error ?? 'Webhook check failed.',
+                        });
+                        router.refresh();
+                      })
+                    }
+                  >
+                    Check / repair webhooks
+                  </button>
+                ) : null}
                 <button
                   className="btn sm danger"
                   disabled={pending}
@@ -353,6 +376,11 @@ export function FacebookPanel({
           Tokens stay encrypted on the server; only authorised Pages are supported.
         </p>
 
+        {webhookMessage ? (
+          <div className={`feedback ${webhookMessage.ok ? 'ok' : 'bad'}`}>
+            {webhookMessage.text}
+          </div>
+        ) : null}
         {message ? <div className="feedback bad">{message}</div> : null}
       </div>
     </article>

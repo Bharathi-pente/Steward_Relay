@@ -12,6 +12,8 @@ import { lineAdapter } from './line/index';
 import { bloggerAdapter } from './blogger/index';
 import { mastodonAdapter } from './mastodon/index';
 import { facebookAdapter } from './facebook/index';
+import { instagramAdapter } from './instagram/index';
+import { threadsAdapter } from './threads/index';
 
 /**
  * Registration is explicit. A channel that is not listed here cannot be
@@ -30,6 +32,8 @@ const ADAPTERS: PlatformAdapter[] = [
   bloggerAdapter,
   mastodonAdapter,
   facebookAdapter,
+  instagramAdapter,
+  threadsAdapter,
 ];
 
 for (const adapter of ADAPTERS) register(adapter);
@@ -47,5 +51,7 @@ export {
   bloggerAdapter,
   mastodonAdapter,
   facebookAdapter,
+  instagramAdapter,
+  threadsAdapter,
 };
 export { ADAPTERS as adapters };

@@ -147,8 +147,16 @@ export async function upsertConversation(input: {
             0,
             ${lastCustomer})
     ON CONFLICT (account_id, platform_thread_ref) DO UPDATE SET
-      participant = CASE WHEN conversations.participant = '{}'::jsonb
-                         THEN EXCLUDED.participant ELSE conversations.participant END,
+      participant = CASE
+        WHEN conversations.participant = '{}'::jsonb THEN EXCLUDED.participant
+        WHEN (conversations.participant->>'name' IS NULL OR conversations.participant->>'name' = '')
+             AND (EXCLUDED.participant->>'name' IS NOT NULL AND EXCLUDED.participant->>'name' <> '')
+          THEN EXCLUDED.participant || conversations.participant
+        WHEN (conversations.participant->>'handle' IS NULL OR conversations.participant->>'handle' = '')
+             AND (EXCLUDED.participant->>'handle' IS NOT NULL AND EXCLUDED.participant->>'handle' <> '')
+          THEN EXCLUDED.participant || conversations.participant
+        ELSE conversations.participant
+      END,
       status = EXCLUDED.status,
       last_message_at = GREATEST(conversations.last_message_at, EXCLUDED.last_message_at),
       last_message_preview = COALESCE(EXCLUDED.last_message_preview, conversations.last_message_preview),

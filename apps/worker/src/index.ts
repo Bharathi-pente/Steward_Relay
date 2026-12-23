@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import {
   applyEvent,
+  applyFacebookCommentEvent,
+  applyInstagramCommentEvent,
   applyPostEvent,
   AuthExpired,
   PlatformLimitation,
@@ -20,10 +22,17 @@ import {
   db,
   deliverOnce,
   enqueue,
+  fetchFacebookComments,
+  fetchThreadsReplies,
   fanOut,
   firstTelegramDestination,
   getBlueskyInboxState,
   getOAuthAppSecret,
+  getThreadsPublishState,
+  saveThreadsPublishState,
+  upsertThreadsReply,
+  listThreadsReplyTargets,
+  importFacebookComments,
   ingestEvent,
   listPostMedia,
   markApplied,
@@ -36,6 +45,7 @@ import {
   recordUsage,
   recomputePostStatus,
   registerHandler,
+  signedMediaPublicUrl,
   resolve,
   startWorkers,
   stopWorkers,
@@ -45,7 +55,7 @@ import {
   pollTelegramInbound,
 } from './relay-deps';
 import { sql } from 'drizzle-orm';
-import type { RawConversation, RawMessage } from '@relay/adapters';
+import type { NormalizedEvent, RawConversation, RawMessage } from '@relay/adapters';
 import { parseWithAdapter } from './parse';
 /**
  * Queue consumers plus the reconciliation sweeps.
@@ -60,6 +70,173 @@ import { parseWithAdapter } from './parse';
 let stopping = false;
 const log = (m: string): void => console.log(`[worker] ${m}`);
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+// ───────────────────── participant profile enrichment ───────────────────
+
+type ParticipantProfile = {
+  name?: string;
+  handle?: string;
+  avatarUrl?: string;
+  platformUserRef?: string;
+};
+
+const participantProfileCache = new Map<string, ParticipantProfile>();
+
+async function lookupParticipantProfile(input: {
+  platform: 'facebook' | 'instagram';
+  accountId: string;
+  tenantId: string;
+  accountRef: string;
+  displayName?: string | null;
+  participantRef: string;
+}): Promise<ParticipantProfile | null> {
+  try {
+    let credential = await readCredential(input.accountId);
+    if (input.platform === 'facebook') {
+      // PSID profile lookup uses the Page token with appsecret_proof.
+      const app = await getOAuthAppSecret(input.tenantId, 'facebook').catch(() => null);
+      if (app) {
+        credential = {
+          ...credential,
+          extra: { ...(credential.extra ?? {}), facebookAppSecret: app.clientSecret },
+        };
+      }
+    }
+    const adapter = resolve(input.platform);
+    const profile = await adapter.inbox?.lookupParticipant?.(
+      {
+        id: input.accountId,
+        platform: input.platform as never,
+        platformAccountRef: input.accountRef,
+        displayName: input.displayName ?? undefined,
+      },
+      credential,
+      input.participantRef
+    );
+    if (!profile) return null;
+    const clean: ParticipantProfile = {};
+    if (profile.name?.trim()) clean.name = profile.name.trim();
+    if (profile.handle?.trim()) clean.handle = profile.handle.trim();
+    if (profile.avatarUrl?.trim()) clean.avatarUrl = profile.avatarUrl.trim();
+    if (profile.platformUserRef?.trim()) clean.platformUserRef = profile.platformUserRef.trim();
+    return Object.keys(clean).length > 0 ? clean : null;
+  } catch {
+    return null;
+  }
+}
+
+async function participantProfileFor(input: {
+  platform: 'facebook' | 'instagram';
+  accountId: string;
+  tenantId: string;
+  accountRef: string;
+  displayName?: string | null;
+  participantRef: string;
+}): Promise<ParticipantProfile | null> {
+  const key = `${input.platform}:${input.accountId}:${input.participantRef}`;
+  const cached = participantProfileCache.get(key);
+  if (cached) return cached;
+  const profile = await lookupParticipantProfile(input);
+  if (
+    profile &&
+    (profile.name || (profile.handle && profile.handle !== input.participantRef))
+  ) {
+    participantProfileCache.set(key, profile);
+  }
+  return profile;
+}
+
+/**
+ * Resolve Messenger/Instagram sender names before the conversation is written.
+ * Without this, webhook PSIDs/IGSIDs only contain an opaque numeric reference.
+ */
+async function enrichEventsWithParticipantProfiles(events: NormalizedEvent[]): Promise<void> {
+  for (const event of events) {
+    if (event.platform !== 'facebook' && event.platform !== 'instagram') continue;
+    if (!event.accountRef || !event.conversation?.ref) continue;
+    if (event.conversation.participant?.name) continue;
+
+    const accountResult = (await db.execute(sql`
+      SELECT id, tenant_id, display_name
+      FROM accounts
+      WHERE platform = ${event.platform} AND platform_account_ref = ${event.accountRef}
+      LIMIT 1
+    `)) as unknown as {
+      rows: Array<{ id: string; tenant_id: string; display_name: string | null }>;
+    };
+    const account = accountResult.rows[0];
+    if (!account) continue;
+
+    const participantRef = String(event.conversation.ref);
+    const profile = await participantProfileFor({
+      platform: event.platform,
+      accountId: account.id,
+      tenantId: account.tenant_id,
+      accountRef: event.accountRef,
+      displayName: account.display_name,
+      participantRef,
+    });
+    const patch: ParticipantProfile = profile ?? {
+      handle: participantRef,
+      platformUserRef: participantRef,
+    };
+    event.conversation = {
+      ...event.conversation,
+      participant: { ...(event.conversation.participant ?? {}), ...patch },
+    };
+  }
+}
+
+/** Backfill names for existing Messenger/Instagram conversations missing one. */
+async function enrichMissingConversationParticipants(): Promise<{ updated: number }> {
+  const result = (await db.execute(sql`
+    SELECT c.id, c.platform_thread_ref, a.id AS account_id, a.tenant_id, a.platform,
+           a.platform_account_ref, a.display_name
+    FROM conversations c
+    JOIN accounts a ON a.id = c.account_id
+    WHERE a.platform IN ('facebook', 'instagram')
+      AND a.status = 'active'
+      AND (c.participant->>'name' IS NULL OR c.participant->>'name' = '')
+    ORDER BY c.last_message_at DESC NULLS LAST
+    LIMIT 25
+  `)) as unknown as {
+    rows: Array<{
+      id: string;
+      platform_thread_ref: string;
+      account_id: string;
+      tenant_id: string;
+      platform: 'facebook' | 'instagram';
+      platform_account_ref: string;
+      display_name: string | null;
+    }>;
+  };
+
+  let updated = 0;
+  for (const row of result.rows) {
+    const participantRef = String(row.platform_thread_ref ?? '').trim();
+    if (!participantRef) continue;
+    const profile = await participantProfileFor({
+      platform: row.platform,
+      accountId: row.account_id,
+      tenantId: row.tenant_id,
+      accountRef: row.platform_account_ref,
+      displayName: row.display_name,
+      participantRef,
+    });
+    const patch: ParticipantProfile = profile ?? {
+      handle: participantRef,
+      platformUserRef: participantRef,
+    };
+    await db.execute(sql`
+      UPDATE conversations
+      SET participant = COALESCE(participant, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb,
+          updated_at = now()
+      WHERE id = ${row.id}
+    `);
+    updated += 1;
+  }
+  return { updated };
+}
 
 // ───────────────────────────── events.apply ─────────────────────────────
 
@@ -80,7 +257,32 @@ registerHandler(QUEUE_NAMES.applyEvent, async (payload, attempt) => {
       return;
     }
 
+    if (claimed.platform === 'facebook' && claimed.eventName === 'facebook.comment') {
+      const normalized = claimed.payload['facebookComment'];
+      const outcome = normalized
+        ? await applyFacebookCommentEvent(
+            normalized as Parameters<typeof applyFacebookCommentEvent>[0]
+          )
+        : { applied: false as const, reason: 'missing_comment_payload' };
+      if (!outcome.applied) log(`facebook comment ${claimed.id}: ${outcome.reason ?? 'skipped'}`);
+      await markApplied(claimed);
+      return;
+    }
+
+    if (claimed.platform === 'instagram' && claimed.eventName === 'instagram.comment') {
+      const normalized = claimed.payload['instagramComment'];
+      const outcome = normalized
+        ? await applyInstagramCommentEvent(
+            normalized as Parameters<typeof applyInstagramCommentEvent>[0]
+          )
+        : { applied: false as const, reason: 'missing_comment_payload' };
+      if (!outcome.applied) log(`instagram comment ${claimed.id}: ${outcome.reason ?? 'skipped'}`);
+      await markApplied(claimed);
+      return;
+    }
+
     const events = parseWithAdapter(claimed.platform, claimed.payload);
+    await enrichEventsWithParticipantProfiles(events);
     const outcome = await applyEvent(claimed.payload, events);
 
     if (!outcome.applied) log(`unroutable ${claimed.id}: ${outcome.reason}`);
@@ -226,7 +428,7 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
   // One post can have several legs; resolve its media once.
   const mediaCache = new Map<
     string,
-    Array<{ url: string; contentType?: string; bytes: Buffer }>
+    Array<{ assetId: string; url: string; contentType?: string; bytes: Buffer }>
   >();
   async function mediaForPost(postId: string) {
     const cached = mediaCache.get(postId);
@@ -236,6 +438,7 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
     const media = assets
       .filter((asset) => asset.bytes.length > 0)
       .map((asset) => ({
+        assetId: asset.assetId,
         url: asset.publicUrl ?? '',
         contentType: asset.contentType,
         bytes: asset.bytes,
@@ -263,6 +466,21 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
 
       const credential = await readCredential(leg.accountId);
       const media = await mediaForPost(leg.postId);
+      // Instagram and Threads fetch media server-side, so they need a
+      // short-lived signed public URL. Threads gets a longer TTL so Meta can
+      // download and process carousel/video assets.
+      const legMedia =
+        leg.platform === 'instagram'
+          ? media.map((asset) => ({
+              ...asset,
+              url: signedMediaPublicUrl(asset.assetId),
+            }))
+          : leg.platform === 'threads'
+            ? media.map((asset) => ({
+                ...asset,
+                url: signedMediaPublicUrl(asset.assetId, 3600),
+              }))
+            : media;
 
       // Telegram publishes to a chat, not to the bot account. Use the first
       // enabled destination; fail clearly when none is connected.
@@ -300,6 +518,11 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
         facebookAppSecret = app?.clientSecret ?? process.env.FACEBOOK_APP_SECRET;
       }
 
+      const threadsState =
+        leg.platform === 'threads'
+          ? await getThreadsPublishState(leg.postId, leg.accountId).catch(() => null)
+          : null;
+
       const execute = () =>
         adapter.publish!.execute(
           {
@@ -319,11 +542,47 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
               ...(leg.platform === 'facebook' && facebookAppSecret
                 ? { facebookAppSecret }
                 : {}),
+              ...(threadsState ? { threadsState } : {}),
               accountRef: leg.accountRef,
               chatId,
             },
+            ...(leg.platform === 'threads'
+              ? {
+                  onProgress: async (progress: Record<string, unknown>) => {
+                    const value = (key: string): unknown => progress[key];
+                    await saveThreadsPublishState({
+                      postId: leg.postId,
+                      accountId: leg.accountId,
+                      ...(typeof value('stage') === 'string'
+                        ? { stage: String(value('stage')) }
+                        : {}),
+                      ...(typeof value('containerId') === 'string'
+                        ? { containerId: String(value('containerId')) }
+                        : value('containerId') === null
+                          ? { containerId: null }
+                          : {}),
+                      ...(Array.isArray(value('childIds'))
+                        ? { childIds: (value('childIds') as unknown[]).map(String) }
+                        : {}),
+                      ...(typeof value('providerPostId') === 'string'
+                        ? { providerPostId: String(value('providerPostId')) }
+                        : value('providerPostId') === null
+                          ? { providerPostId: null }
+                          : {}),
+                      ...(typeof value('permalink') === 'string'
+                        ? { permalink: String(value('permalink')) }
+                        : value('permalink') === null
+                          ? { permalink: null }
+                          : {}),
+                      ...(typeof value('lastError') === 'string'
+                        ? { lastError: String(value('lastError')) }
+                        : {}),
+                    });
+                  },
+                }
+              : {}),
           },
-          media,
+          legMedia,
           adapterCredential
         );
 
@@ -380,6 +639,8 @@ registerHandler(QUEUE_NAMES.dispatchPost, async (payload) => {
         errorCode: result.error?.code ?? null,
         errorMessage:
           result.error?.message ?? (exhausted ? 'Retry limit reached.' : null),
+        warningCode: result.status === 'published' ? result.warning?.code ?? null : null,
+        warningMessage: result.status === 'published' ? result.warning?.message ?? null : null,
         nextAttemptAt:
           result.status === 'published' || exhausted
             ? null
@@ -1112,6 +1373,124 @@ async function pollYoutubeProcessing(): Promise<{ checked: number }> {
   return { checked };
 }
 
+/**
+ * Comments fallback: pull recent Page post comments from Graph. Meta feed
+ * webhooks remain the live path, but Page-authored comments and some delivery
+ * gaps never produce a webhook event, so each active Page is polled too.
+ */
+const facebookCommentSyncWarned = new Set<string>();
+
+async function pollFacebookComments(): Promise<{ synced: number; accounts: number }> {
+  if (config.FACEBOOK_COMMENTS_ENABLED === 'false') {
+    return { synced: 0, accounts: 0 };
+  }
+  const result = (await db.execute(sql`
+    SELECT id, tenant_id, platform_account_ref AS page_id
+    FROM accounts
+    WHERE platform = 'facebook'
+      AND status = 'active'
+      AND platform_account_ref NOT LIKE '%:unselected'
+  `)) as unknown as {
+    rows: Array<{ id: string; tenant_id: string; page_id: string }>;
+  };
+
+  let synced = 0;
+  for (const account of result.rows) {
+    try {
+      const credential = await readCredential(account.id);
+      const app = await getOAuthAppSecret(account.tenant_id, 'facebook').catch(() => null);
+      const appSecret = app?.clientSecret ?? config.FACEBOOK_APP_SECRET ?? '';
+      const comments = await fetchFacebookComments({
+        pageId: account.page_id,
+        pageToken: credential.token,
+        appSecret,
+      });
+      synced += await importFacebookComments({
+        tenantId: account.tenant_id,
+        accountId: account.id,
+        pageId: account.page_id,
+        comments,
+      });
+      facebookCommentSyncWarned.delete(account.id);
+    } catch (error) {
+      if (!facebookCommentSyncWarned.has(account.id)) {
+        facebookCommentSyncWarned.add(account.id);
+        log(`facebook comments sync stalled for ${account.page_id}: ${msg(error)}`);
+      }
+    }
+  }
+  return { synced, accounts: result.rows.length };
+}
+
+/**
+ * Threads public replies: poll replies on recently published Threads posts for
+ * active profiles. Feature-gated by THREADS_REPLIES_ENABLED; webhooks are not
+ * required for this initial replies phase.
+ */
+const threadsReplySyncWarned = new Set<string>();
+
+async function pollThreadsReplies(): Promise<{ synced: number; accounts: number }> {
+  if (process.env.THREADS_REPLIES_ENABLED !== 'true') return { synced: 0, accounts: 0 };
+  const result = (await db.execute(sql`
+    SELECT id, tenant_id, username
+    FROM accounts
+    WHERE platform = 'threads' AND status = 'active'
+  `)) as unknown as {
+    rows: Array<{ id: string; tenant_id: string; username: string | null }>;
+  };
+
+  let synced = 0;
+  for (const account of result.rows) {
+    try {
+      const credential = await readCredential(account.id);
+      const targets = (await db.execute(sql`
+        SELECT DISTINCT platform_post_ref AS root_post_id
+        FROM post_targets
+        WHERE account_id = ${account.id}
+          AND platform = 'threads'
+          AND status = 'published'
+          AND platform_post_ref IS NOT NULL
+        ORDER BY platform_post_ref DESC
+        LIMIT 25
+      `)) as unknown as { rows: Array<{ root_post_id: string }> };
+      for (const target of targets.rows) {
+        const replies = await fetchThreadsReplies({
+          token: credential.token,
+          postId: target.root_post_id,
+          version: credential.extra?.graphVersion,
+        });
+        for (const reply of replies) {
+          // Keep replies authored by the connected profile too: users often
+          // comment as their own profile, and the Comments UI labels them as
+          // account comments rather than dropping them.
+          const fromProfile =
+            Boolean(account.username) && reply.username === account.username;
+          await upsertThreadsReply({
+            tenantId: account.tenant_id,
+            accountId: account.id,
+            rootPostId: target.root_post_id,
+            parentReplyId: target.root_post_id,
+            providerReplyId: reply.id,
+            authorUsername: reply.username ?? null,
+            text: reply.text ?? null,
+            permalink: reply.permalink ?? null,
+            createdTime: reply.timestamp ?? null,
+            direction: fromProfile ? 'outbound' : 'inbound',
+          });
+          synced += 1;
+        }
+      }
+      threadsReplySyncWarned.delete(account.id);
+    } catch (error) {
+      if (!threadsReplySyncWarned.has(account.id)) {
+        threadsReplySyncWarned.add(account.id);
+        log(`threads replies sync stalled for ${account.id}: ${msg(error)}`);
+      }
+    }
+  }
+  return { synced, accounts: result.rows.length };
+}
+
 async function main(): Promise<void> {
   log(`started · concurrency ${config.WORKER_CONCURRENCY}`);
   log(`redis ${config.REDIS_URL}`);
@@ -1210,6 +1589,50 @@ async function main(): Promise<void> {
           ),
         ]
       : []),
+    // Facebook feed webhooks can omit Page-authored comments; keep recent post
+    // comments synced via Graph as a fallback. 0 disables the poll entirely.
+    ...(Number(process.env.FACEBOOK_COMMENT_SYNC_INTERVAL_SECONDS ?? 20) > 0
+      ? [
+          setInterval(
+            () =>
+              void pollFacebookComments()
+                .then((result) => {
+                  if (result.synced > 0) {
+                    log(`facebook comments: ${result.synced} synced`);
+                  }
+                })
+                .catch((e) => log(`facebook comments poll: ${msg(e)}`)),
+            Math.max(
+              10_000,
+              Number(process.env.FACEBOOK_COMMENT_SYNC_INTERVAL_SECONDS ?? 20) * 1000
+            )
+          ),
+        ]
+      : []),
+    // Threads public replies polling (feature-gated). Run every 60 seconds.
+    ...(process.env.THREADS_REPLIES_ENABLED === 'true'
+      ? [
+          setInterval(
+            () =>
+              void pollThreadsReplies()
+                .then((result) => {
+                  if (result.synced > 0) log(`threads replies: ${result.synced} synced`);
+                })
+                .catch((e) => log(`threads replies poll: ${msg(e)}`)),
+            60_000
+          ),
+        ]
+      : []),
+    // Backfill Messenger/Instagram participant names for older or unresolved conversations.
+    setInterval(
+      () =>
+        void enrichMissingConversationParticipants()
+          .then((result) => {
+            if (result.updated > 0) log(`participant names refreshed: ${result.updated}`);
+          })
+          .catch((e) => log(`participant refresh: ${msg(e)}`)),
+      5 * 60 * 1000
+    ),
   ];
 
   const stop = async (): Promise<void> => {
@@ -1228,6 +1651,16 @@ async function main(): Promise<void> {
 
   // Run one sweep immediately so a restart recovers instantly.
   await sweep().catch((e) => log(`initial sweep: ${msg(e)}`));
+  await pollFacebookComments()
+    .then((result) => {
+      if (result.synced > 0) log(`facebook comments initial sync: ${result.synced}`);
+    })
+    .catch((e) => log(`facebook comments initial sync: ${msg(e)}`));
+  await enrichMissingConversationParticipants()
+    .then((result) => {
+      if (result.updated > 0) log(`participant names initial refresh: ${result.updated}`);
+    })
+    .catch((e) => log(`participant names initial refresh: ${msg(e)}`));
 }
 
 void main();

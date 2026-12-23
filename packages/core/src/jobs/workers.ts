@@ -33,6 +33,12 @@ export function startWorkers(): Worker[] {
       {
         connection: { url: config.REDIS_URL },
         concurrency: config.WORKER_CONCURRENCY,
+        // Video/Reel uploads can legitimately run for minutes. Give post
+        // dispatch jobs a much longer lock/stalled window so BullMQ does not
+        // consider a live upload stalled and re-deliver it.
+        ...(name === QUEUE_NAMES.dispatchPost
+          ? { lockDuration: 10 * 60_000, stalledInterval: 60_000 }
+          : {}),
       }
     );
 

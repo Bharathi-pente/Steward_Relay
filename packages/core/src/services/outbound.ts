@@ -20,6 +20,7 @@ export interface RelayEvent {
   thread?: Record<string, unknown>;
   message?: Record<string, unknown>;
   post?: Record<string, unknown>;
+  comment?: Record<string, unknown>;
 }
 
 export function buildEvent(input: Omit<RelayEvent, 'eventId' | 'occurredAt'>): RelayEvent {

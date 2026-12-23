@@ -5,34 +5,18 @@ import {
   assertConversationSendable,
   clearUnread,
   createWhatsAppOutboundMessage,
-  findOutgoingByBody,
   getConversation,
-  insertOutboundPlaceholder,
   readCredential,
-  recordUsage,
-  settleOutbound,
   whatsappConfigured,
 } from '@relay/core';
 import { resolve } from '@relay/adapters';
+import { sendConversationMessage } from '@/lib/send-message';
 import { requireSession } from '@/lib/session';
 
 export interface SendResult {
   ok: boolean;
   message?: string;
   status?: string;
-}
-
-/**
- * Only a transport-level failure is genuinely ambiguous: the platform may have
- * accepted the message even though we saw an error. A rejected credential or a
- * provider 4xx is definitive, and must never be reconciled into a success.
- */
-function isAmbiguous(error: unknown): boolean {
-  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
-
-  return /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket|network|timed? ?out|abort|50\d\b/i.test(
-    text
-  );
 }
 
 /**
@@ -105,79 +89,25 @@ export async function sendReply(
 
     if (!text) return { ok: false, message: 'Message text is required.' };
 
-    const placeholderId = await insertOutboundPlaceholder({
-      conversationId,
-      accountId: conversation.accountId,
-      profileId: conversation.profileId,
-      tenantId: session.scope.tenantId,
-      body: text,
-      idempotencyKey: key,
-    });
-
-    const credential = await readCredential(conversation.accountId);
-    const adapter = resolve(conversation.platform);
-    // The provider thread/channel is the send target; participant.handle is a
-    // user id on Slack and posting to it fails with channel_not_found.
-    const handle =
-      conversation.platformThreadRef ||
-      (conversation.participant as { handle?: string }).handle ||
-      conversationId;
-
     try {
-      const sent = await adapter.inbox!.send(
-        {
-          id: conversation.accountId,
-          platform: conversation.platform as never,
-          platformAccountRef: credential.accountRef ?? conversation.accountId,
-        },
-        {
-          token: credential.token,
-          refreshToken: credential.refreshToken,
-          accountRef: credential.accountRef,
-          expiresAt: credential.expiresAt,
-          extra: credential.extra,
-        },
-        { ref: handle },
-        { text },
-        key
-      );
-
-      // Bind the provider ref to the row we created, or it stays "queued"
-      // forever and the thread shows a message that never appears to leave.
-      await settleOutbound({
-        id: placeholderId,
-        status: 'sent',
-        platformMessageRef: sent.ref,
+      const outcome = await sendConversationMessage({
+        scope: session.scope,
+        conversation,
+        text,
+        idempotencyKey: key,
       });
-
-      await recordUsage({
-        tenantId: session.scope.tenantId,
-        profileId: conversation.profileId,
-        metric: 'messages_sent',
-        quantity: 1,
-        sourceRef: conversationId,
-      });
-
       revalidatePath('/inbox');
-      return { ok: true, status: 'sent' };
+      return {
+        ok: true,
+        status: outcome.status,
+        message: outcome.reconciled
+          ? 'The provider accepted this reply after a timeout; the message was reconciled.'
+          : undefined,
+      };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Send failed.';
-
-      // Ambiguous: the platform may have accepted it. Reconcile first — but
-      // never treat our own placeholder as evidence of success.
-      if (isAmbiguous(error)) {
-        const existing = await findOutgoingByBody(conversationId, text);
-        if (existing && existing.id !== placeholderId) {
-          await settleOutbound({ id: placeholderId, status: 'failed', error: message });
-          revalidatePath('/inbox');
-          return { ok: true, status: existing.status };
-        }
-      }
-
-      await settleOutbound({ id: placeholderId, status: 'failed', error: message });
-
       revalidatePath('/inbox');
-      return { ok: false, message: `Provider rejected the send: ${message}` };
+      return { ok: false, message };
     }
   } catch (error) {
     return {

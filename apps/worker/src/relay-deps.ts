@@ -2,6 +2,8 @@
 // which package a symbol lives in.
 export {
   applyEvent,
+  applyFacebookCommentEvent,
+  applyInstagramCommentEvent,
   applyPostEvent,
   buildEvent,
   claimDueDeliveries,
@@ -21,6 +23,11 @@ export {
   firstTelegramDestination,
   getBlueskyInboxState,
   getOAuthAppSecret,
+  getThreadsPublishState,
+  saveThreadsPublishState,
+  upsertThreadsReply,
+  listThreadsReplyTargets,
+  importFacebookComments,
   ingestEvent,
   listPostMedia,
   markApplied,
@@ -33,6 +40,7 @@ export {
   recordUsage,
   recomputePostStatus,
   registerHandler,
+  signedMediaPublicUrl,
   pollTelegramInbound,
   startWorkers,
   stopWorkers,
@@ -46,5 +54,7 @@ export {
   PlatformLimitation,
   ProviderUnavailable,
   ValidationFailed,
+  fetchFacebookComments,
+  fetchThreadsReplies,
   resolve,
 } from '@relay/adapters';

@@ -3,6 +3,8 @@ import { Fragment } from 'react';
 import {
   clearUnread,
   conversationDeliveryState,
+  facebookConversationWindow,
+  instagramConversationWindow,
   listConversations,
   listMessages,
   listAccounts,
@@ -79,6 +81,18 @@ export default async function InboxPage({
   // message bumps the counter again.
   const active = c && conversations.some((row) => row.id === c) ? c : conversations[0]!.id;
   const current = conversations.find((row) => row.id === active)!;
+  const currentParticipant = current.participant as {
+    name?: string;
+    handle?: string;
+    platformUserRef?: string;
+  };
+  const currentName =
+    currentParticipant.name ??
+    currentParticipant.handle ??
+    currentParticipant.platformUserRef ??
+    'Unknown contact';
+  const currentHandle =
+    currentParticipant.handle ?? currentParticipant.platformUserRef ?? current.id.slice(0, 8);
 
   if (current.unreadCount > 0) {
     await clearUnread(current.id);
@@ -110,6 +124,18 @@ export default async function InboxPage({
     };
   }
 
+  let facebook: { withinWindow: boolean; expiresAt: string | null } | undefined;
+  if (current.platform === 'facebook') {
+    const windowState = await facebookConversationWindow(current.id);
+    facebook = { withinWindow: windowState.withinWindow, expiresAt: windowState.expiresAt };
+  }
+
+  let instagram: { withinWindow: boolean; expiresAt: string | null } | undefined;
+  if (current.platform === 'instagram') {
+    const windowState = await instagramConversationWindow(current.id);
+    instagram = { withinWindow: windowState.withinWindow, expiresAt: windowState.expiresAt };
+  }
+
   const account = accounts.find((row) => row.id === current.accountId);
   const caps = (account?.capabilities ?? {}) as {
     features?: { typing?: boolean; readReceipts?: boolean; edit?: boolean; reactions?: boolean };
@@ -136,8 +162,16 @@ export default async function InboxPage({
 
           <div className="convs">
             {conversations.map((conv) => {
-              const participant = conv.participant as { name?: string; handle?: string };
-              const name = participant.name ?? participant.handle ?? 'Unknown contact';
+              const participant = conv.participant as {
+                name?: string;
+                handle?: string;
+                platformUserRef?: string;
+              };
+              const name =
+                participant.name ??
+                participant.handle ??
+                participant.platformUserRef ??
+                'Unknown contact';
               return (
                 <Link
                   key={conv.id}
@@ -164,14 +198,11 @@ export default async function InboxPage({
 
         <div className="thread">
           <div className="thead">
-            <div className="avatar sm">
-              {initials((current.participant as { name?: string }).name ?? '?')}
-            </div>
+            <div className="avatar sm">{initials(currentName)}</div>
             <div style={{ minWidth: 0 }}>
-              <b>{(current.participant as { name?: string }).name ?? 'Unknown contact'}</b>
+              <b>{currentName}</b>
               <em>
-                {current.platform} ·{' '}
-                {(current.participant as { handle?: string }).handle ?? current.id.slice(0, 8)}
+                {current.platform} · {currentHandle}
               </em>
             </div>
             <div className="spacer" />
@@ -245,6 +276,34 @@ export default async function InboxPage({
                 </div>
               ) : null}
 
+              {facebook ? (
+                <div className="note" style={{ marginBottom: 10 }}>
+                  <span style={{ flex: 1 }}>
+                    {facebook.withinWindow
+                      ? `Facebook 24-hour customer window is open${
+                          facebook.expiresAt
+                            ? ` until ${new Date(facebook.expiresAt).toLocaleString()}`
+                            : ''
+                        }.`
+                      : 'Facebook 24-hour customer window is closed. Ask the contact to message the Page again before replying.'}
+                  </span>
+                </div>
+              ) : null}
+
+              {instagram ? (
+                <div className="note" style={{ marginBottom: 10 }}>
+                  <span style={{ flex: 1 }}>
+                    {instagram.withinWindow
+                      ? `Instagram 24-hour customer window is open${
+                          instagram.expiresAt
+                            ? ` until ${new Date(instagram.expiresAt).toLocaleString()}`
+                            : ''
+                        }.`
+                      : 'Instagram 24-hour customer window is closed. Ask the contact to message again before replying.'}
+                  </span>
+                </div>
+              ) : null}
+
               <div className="caprow">
                 <Cap on={Boolean(caps.features?.typing)} label="typing" />
                 <Cap on={Boolean(caps.features?.readReceipts)} label="read receipts" />
@@ -257,18 +316,21 @@ export default async function InboxPage({
                 )}
               </div>
 
-              <Composer conversationId={current.id} whatsapp={whatsapp} />
+              <Composer
+                conversationId={current.id}
+                whatsapp={whatsapp}
+                facebook={facebook}
+                instagram={instagram}
+              />
             </div>
           </div>
         </div>
 
         <aside className="details">
           <div className="details-head">
-            <div className="avatar">
-              {initials((current.participant as { name?: string }).name ?? '?')}
-            </div>
-            <b>{(current.participant as { name?: string }).name ?? 'Unknown contact'}</b>
-            <span>{(current.participant as { handle?: string }).handle ?? current.id.slice(0, 8)}</span>
+            <div className="avatar">{initials(currentName)}</div>
+            <b>{currentName}</b>
+            <span>{currentHandle}</span>
           </div>
 
           <div className="details-group">
@@ -329,6 +391,9 @@ function Header({
         <h2>Inbox</h2>
         <span className="sub">{sub}</span>
         <div className="spacer" />
+        <Link className="btn sm" href="/inbox/comments">
+          Comments
+        </Link>
         {connected > 0 ? (
           <span className="chip ok">{connected} channel{connected === 1 ? '' : 's'} connected</span>
         ) : (

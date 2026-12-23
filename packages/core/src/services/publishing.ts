@@ -38,6 +38,8 @@ export interface PostTargetView {
   status: string;
   platformUrl: string | null;
   errorMessage: string | null;
+  warningCode: string | null;
+  warningMessage: string | null;
   attempts: number;
   /** YouTube asynchronous state; null for other channels. */
   processingStatus: string | null;
@@ -173,6 +175,8 @@ export async function retryBlueskyAuthFailures(accountId: string): Promise<strin
     SET status = 'pending',
         attempts = 0,
         error_message = NULL,
+        warning_code = NULL,
+        warning_message = NULL,
         next_attempt_at = NULL,
         updated_at = now()
     FROM posts p
@@ -220,6 +224,8 @@ interface TargetRow {
   status: string;
   platform_url: string | null;
   error_message: string | null;
+  warning_code: string | null;
+  warning_message: string | null;
   attempts: number;
   processing_status: string | null;
   upload_status: string | null;
@@ -241,7 +247,7 @@ export async function getPost(scope: Scope, postId: string): Promise<PostView> {
 
   const targets = await db.execute(sql`
     SELECT pt.account_id, pt.platform, pt.status, pt.platform_url, pt.error_message,
-           pt.attempts, yv.processing_status, yv.upload_status
+           pt.warning_code, pt.warning_message, pt.attempts, yv.processing_status, yv.upload_status
     FROM post_targets pt
     LEFT JOIN youtube_videos yv
       ON yv.post_id = pt.post_id AND yv.account_id = pt.account_id
@@ -285,6 +291,8 @@ export async function getPost(scope: Scope, postId: string): Promise<PostView> {
       status: t.status,
       platformUrl: t.platform_url,
       errorMessage: t.error_message,
+      warningCode: t.warning_code,
+      warningMessage: t.warning_message,
       attempts: t.attempts,
       processingStatus: t.processing_status,
       uploadStatus: t.upload_status,
@@ -350,6 +358,8 @@ export async function updateTargetStatus(input: {
   platformUrl?: string | null;
   errorCode?: string | null;
   errorMessage?: string | null;
+  warningCode?: string | null;
+  warningMessage?: string | null;
   nextAttemptAt?: string | null;
 }): Promise<void> {
   await db.execute(sql`
@@ -359,6 +369,8 @@ export async function updateTargetStatus(input: {
         platform_url = COALESCE(${input.platformUrl ?? null}, platform_url),
         error_code = ${input.errorCode ?? null},
         error_message = ${input.errorMessage ?? null},
+        warning_code = ${input.warningCode ?? null},
+        warning_message = ${input.warningMessage ?? null},
         next_attempt_at = ${input.nextAttemptAt ?? null},
         attempts = attempts + 1,
         published_at = CASE WHEN ${input.status} = 'published' THEN now() ELSE published_at END,

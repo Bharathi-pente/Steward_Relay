@@ -17,6 +17,13 @@ import {
 } from '@relay/core';
 import { resolve, sanitizeBloggerHtml } from '@relay/adapters';
 import { requireSession } from '@/lib/session';
+import { validateFacebookTagOptions } from '@/lib/facebook-tags';
+import {
+  FACEBOOK_VIDEO_BYTES,
+  FACEBOOK_VIDEO_TITLE_LIMIT,
+  facebookVideoContentType,
+  validateFacebookVideoOptions,
+} from '@/lib/facebook-video';
 import { zonedDateTimeToUtc } from '@/lib/schedule';
 
 export interface PublishResult {
@@ -42,6 +49,14 @@ interface SubmitInput {
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const LINKEDIN_IMAGE_BYTES = 8 * 1024 * 1024;
+const INSTAGRAM_IMAGE_BYTES = 8 * 1024 * 1024;
+const INSTAGRAM_VIDEO_BYTES = 50 * 1024 * 1024;
+const INSTAGRAM_MAX_IMAGES = 10;
+const INSTAGRAM_CAPTION_LIMIT = 2200;
+const THREADS_TEXT_LIMIT = 500;
+const THREADS_MAX_MEDIA = 20;
+const THREADS_IMAGE_BYTES = 8 * 1024 * 1024;
+const THREADS_VIDEO_BYTES = 50 * 1024 * 1024;
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
 const MAX_TOTAL_MEDIA_BYTES = 50 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif']);
@@ -55,6 +70,8 @@ const CHANNEL_LABELS: Record<string, string> = {
   whatsapp: 'WhatsApp',
   imessage: 'iMessage',
   line: 'LINE',
+  instagram: 'Instagram',
+  threads: 'Threads',
 };
 const BLOGGER_TITLE_LIMIT = 200;
 const BLOGGER_LABEL_LIMIT = 20;
@@ -103,24 +120,42 @@ async function storeFormMedia(formData: FormData, kind: string): Promise<string[
     return [asset.id];
   }
 
-  if (files.length > 20) {
-    throw new Error('Attach up to 20 images.');
+  const maxFiles = kind === 'instagram' ? INSTAGRAM_MAX_IMAGES : 20;
+  if (files.length > maxFiles) {
+    throw new Error(
+      kind === 'instagram'
+        ? `Instagram supports up to ${INSTAGRAM_MAX_IMAGES} images per post.`
+        : 'Attach up to 20 images.'
+    );
   }
   const total = files.reduce((sum, file) => sum + file.size, 0);
   if (total > MAX_TOTAL_MEDIA_BYTES) {
     throw new Error('Attachments can total at most 50 MB for this POC.');
   }
-  const maxImageBytes = kind === 'linkedin' ? LINKEDIN_IMAGE_BYTES : MAX_IMAGE_BYTES;
+  const maxImageBytes =
+    kind === 'linkedin'
+      ? LINKEDIN_IMAGE_BYTES
+      : kind === 'instagram'
+        ? INSTAGRAM_IMAGE_BYTES
+        : MAX_IMAGE_BYTES;
 
   const session = await requireSession();
   const ids: string[] = [];
   for (const file of files) {
     const contentType = (file.type || '').toLowerCase();
-    if (!IMAGE_TYPES.has(contentType)) {
+    if (kind === 'instagram') {
+      if (contentType !== 'image/jpeg' && contentType !== 'image/jpg') {
+        throw new Error('Instagram accepts JPEG images only.');
+      }
+    } else if (!IMAGE_TYPES.has(contentType)) {
       throw new Error('Attach JPEG, PNG or GIF images.');
     }
     if (file.size > maxImageBytes) {
-      throw new Error(`Images must be ${Math.round(maxImageBytes / (1024 * 1024))} MB or smaller.`);
+      throw new Error(
+        kind === 'instagram'
+          ? 'Instagram images must be 8 MB or smaller.'
+          : `Images must be ${Math.round(maxImageBytes / (1024 * 1024))} MB or smaller.`
+      );
     }
     const asset = await storeUpload({
       tenantId: session.scope.tenantId,
@@ -288,10 +323,163 @@ async function submitPost(input: SubmitInput): Promise<PublishResult> {
       if (link && (input.mediaAssetIds?.length ?? 0) > 0) {
         return {
           ok: false,
-          message: 'Facebook link posts cannot include image attachments.',
+          message: 'Facebook link posts cannot include video or image attachments.',
         };
       }
+      if (input.hasVideo) {
+        const ids = input.mediaAssetIds ?? [];
+        if (ids.length !== 1) {
+          return { ok: false, message: 'Facebook video posts need exactly one MP4 or MOV video.' };
+        }
+        const asset = await getAsset(session.scope, ids[0]!);
+        const type = facebookVideoContentType({ type: asset.contentType });
+        if (asset.kind !== 'video' || !type) {
+          return { ok: false, message: 'Facebook accepts MP4 or MOV videos only.' };
+        }
+        if (asset.bytes > FACEBOOK_VIDEO_BYTES) {
+          return { ok: false, message: 'Facebook videos must be 50 MB or smaller for this POC.' };
+        }
+        if (input.options?.facebookTags !== undefined || input.options?.placeId !== undefined) {
+          const hasTags =
+            typeof input.options?.facebookTags === 'string'
+              ? input.options.facebookTags.trim().length > 0
+              : Array.isArray(input.options?.facebookTags) && input.options.facebookTags.length > 0;
+          const hasPlace = String(input.options?.placeId ?? '').trim().length > 0;
+          if (hasTags || hasPlace) {
+            return {
+              ok: false,
+              message: 'People tags and Location are not supported on Facebook video posts.',
+            };
+          }
+        }
+        const videoOptions = validateFacebookVideoOptions(input.options);
+        if (!videoOptions.ok) {
+          return { ok: false, message: videoOptions.error ?? 'Invalid Facebook video options.' };
+        }
+      } else {
+        const tagCheck = validateFacebookTagOptions({
+          tags: input.options?.facebookTags,
+          placeId: input.options?.placeId,
+          hasImages: (input.mediaAssetIds?.length ?? 0) > 0,
+        });
+        if (!tagCheck.ok) {
+          return { ok: false, message: tagCheck.error ?? 'Invalid Facebook tag options.' };
+        }
+      }
     }
+    const instagramAccounts = accounts.filter((account) => account.platform === 'instagram');
+    if (instagramAccounts.length > 0) {
+      if (instagramAccounts.length !== accounts.length) {
+        return { ok: false, message: 'Publish Instagram posts separately from other channels.' };
+      }
+      if ([...input.content].length > INSTAGRAM_CAPTION_LIMIT) {
+        return {
+          ok: false,
+          message: `Instagram captions are limited to ${INSTAGRAM_CAPTION_LIMIT} characters.`,
+        };
+      }
+      const ids = input.mediaAssetIds ?? [];
+      if (ids.length === 0) {
+        return {
+          ok: false,
+          message: 'Instagram needs JPEG images or one MP4/MOV Reel video to publish.',
+        };
+      }
+      if (input.hasVideo) {
+        if (ids.length !== 1) {
+          return { ok: false, message: 'Attach one MP4 or MOV video per Instagram Reel.' };
+        }
+        const asset = await getAsset(session.scope, ids[0]!);
+        const type = (asset.contentType ?? '').toLowerCase();
+        if (
+          asset.kind !== 'video' ||
+          (type !== 'video/mp4' && type !== 'video/quicktime')
+        ) {
+          return { ok: false, message: 'Instagram Reels accept MP4 or MOV video only.' };
+        }
+        if (asset.bytes > INSTAGRAM_VIDEO_BYTES) {
+          return {
+            ok: false,
+            message: 'Instagram Reels videos must be 50 MB or smaller for this POC.',
+          };
+        }
+      } else {
+        if (ids.length > INSTAGRAM_MAX_IMAGES) {
+          return {
+            ok: false,
+            message: `Instagram supports up to ${INSTAGRAM_MAX_IMAGES} images per post.`,
+          };
+        }
+        for (const id of ids) {
+          const asset = await getAsset(session.scope, id);
+          const type = (asset.contentType ?? '').toLowerCase();
+          if (asset.kind !== 'image' || (type !== 'image/jpeg' && type !== 'image/jpg')) {
+            return { ok: false, message: 'Instagram accepts JPEG images only.' };
+          }
+          if (asset.bytes > INSTAGRAM_IMAGE_BYTES) {
+            return { ok: false, message: 'Instagram images must be 8 MB or smaller.' };
+          }
+        }
+      }
+    }
+
+    const threadsAccounts = accounts.filter((account) => account.platform === 'threads');
+    if (threadsAccounts.length > 0) {
+      if (threadsAccounts.length !== accounts.length) {
+        return { ok: false, message: 'Publish Threads posts separately from other channels.' };
+      }
+      if ([...input.content].length > THREADS_TEXT_LIMIT) {
+        return {
+          ok: false,
+          message: `Threads posts are limited to ${THREADS_TEXT_LIMIT} characters.`,
+        };
+      }
+      const ids = input.mediaAssetIds ?? [];
+      if (ids.length === 0 && !input.content.trim()) {
+        return { ok: false, message: 'Threads needs text or media to publish.' };
+      }
+      if (ids.length > THREADS_MAX_MEDIA) {
+        return {
+          ok: false,
+          message: `Threads allows up to ${THREADS_MAX_MEDIA} media items per post.`,
+        };
+      }
+      let videoCount = 0;
+      if (ids.length > 0) {
+        const assets = [];
+        for (const id of ids) assets.push(await getAsset(session.scope, id));
+        for (const asset of assets) {
+          const type = (asset.contentType ?? '').toLowerCase();
+          if (asset.kind === 'image' && (type === 'image/jpeg' || type === 'image/jpg' || type === 'image/png')) {
+            if (asset.bytes > THREADS_IMAGE_BYTES) {
+              return { ok: false, message: 'Threads images must be 8 MB or smaller.' };
+            }
+            continue;
+          }
+          if (asset.kind === 'video' && (type === 'video/mp4' || type === 'video/quicktime')) {
+            videoCount += 1;
+            if (asset.bytes > THREADS_VIDEO_BYTES) {
+              return { ok: false, message: 'Threads videos must be 50 MB or smaller for this POC.' };
+            }
+            continue;
+          }
+          return {
+            ok: false,
+            message: 'Threads accepts JPEG/PNG images or MP4/MOV video only (no PDFs).',
+          };
+        }
+        if (videoCount > 1) {
+          return { ok: false, message: 'Threads supports one video per post in Relay.' };
+        }
+        if (videoCount === 1 && assets.length > 1) {
+          return {
+            ok: false,
+            message: 'Threads carousels support images only in Relay; publish a video by itself.',
+          };
+        }
+      }
+    }
+
     const youtube = accounts.filter((account) => account.platform === 'youtube');
     if (youtube.length > 0) {
       const title = String(input.options?.title ?? '').trim();
@@ -638,15 +826,60 @@ export async function publishFacebook(formData: FormData): Promise<PublishResult
   const files = formData
     .getAll('image')
     .filter((value): value is File => value instanceof File && value.size > 0);
+  const videoFiles = formData
+    .getAll('video')
+    .filter((value): value is File => value instanceof File && value.size > 0);
   const pdfFiles = files.filter(
     (file) =>
       (file.type || '').toLowerCase() === 'application/pdf' ||
       file.name.toLowerCase().endsWith('.pdf')
   );
 
+  if (videoFiles.length > 1) {
+    return { ok: false, message: 'Attach one MP4 or MOV video per Facebook post.' };
+  }
+  if (videoFiles.length === 1 && files.length > 0) {
+    return { ok: false, message: 'Attach either one video OR images/PDF, not both.' };
+  }
+  const hasVideo = videoFiles.length === 1;
+  if (hasVideo && link) {
+    return { ok: false, message: 'Facebook video posts cannot include a link.' };
+  }
+
+  const rawVideoType = String(formData.get('facebookVideoType') ?? 'video').trim().toLowerCase() || 'video';
+  if (hasVideo && rawVideoType !== 'video' && rawVideoType !== 'reel') {
+    return { ok: false, message: 'Choose Page video or Reel for Facebook video posts.' };
+  }
+  const videoType = rawVideoType === 'reel' ? 'reel' : 'video';
+  const videoTitle = hasVideo ? String(formData.get('facebookVideoTitle') ?? '').trim() : '';
+  if ([...videoTitle].length > FACEBOOK_VIDEO_TITLE_LIMIT) {
+    return {
+      ok: false,
+      message: `Facebook video titles must be ${FACEBOOK_VIDEO_TITLE_LIMIT} characters or fewer.`,
+    };
+  }
+  const videoAiGenerated =
+    hasVideo && videoType === 'reel' && formData.get('facebookAiGenerated') === 'on';
+
   let mediaAssetIds: string[] = [];
   try {
-    if (pdfFiles.length > 0) {
+    if (hasVideo) {
+      const video = videoFiles[0]!;
+      const contentType = facebookVideoContentType(video);
+      if (!contentType) throw new Error('Facebook accepts MP4 or MOV videos only.');
+      if (video.size > FACEBOOK_VIDEO_BYTES) {
+        throw new Error('Facebook videos must be 50 MB or smaller for this POC.');
+      }
+      const session = await requireSession();
+      const asset = await storeVideoUpload({
+        tenantId: session.scope.tenantId,
+        profileId: session.profileId ?? null,
+        filename: video.name,
+        contentType,
+        bytes: Buffer.from(await video.arrayBuffer()),
+      });
+      mediaAssetIds = [asset.id];
+    } else if (pdfFiles.length > 0) {
       if (files.length > 1) {
         throw new Error('Attach either one PDF or images, not both.');
       }
@@ -659,10 +892,38 @@ export async function publishFacebook(formData: FormData): Promise<PublishResult
   }
 
   if (!content && mediaAssetIds.length === 0 && !link) {
-    return { ok: false, message: 'Facebook needs text, a link or images to publish.' };
+    return { ok: false, message: 'Facebook needs text, a link, images or a video to publish.' };
   }
   if (link && mediaAssetIds.length > 0) {
-    return { ok: false, message: 'Facebook link posts cannot include image attachments.' };
+    return { ok: false, message: 'Facebook link posts cannot include video or image attachments.' };
+  }
+
+  const placeIdRaw = String(formData.get('placeId') ?? '').trim();
+  const facebookTagsRaw = String(formData.get('facebookTags') ?? '');
+  const tagCheck = validateFacebookTagOptions({
+    tags: facebookTagsRaw,
+    placeId: placeIdRaw,
+    hasImages: !hasVideo && mediaAssetIds.length > 0,
+  });
+  if (!tagCheck.ok) {
+    return { ok: false, message: tagCheck.error ?? 'Invalid Facebook tag options.' };
+  }
+  if (hasVideo && (tagCheck.tags.length > 0 || tagCheck.placeId)) {
+    return {
+      ok: false,
+      message: 'People tags and Location are not supported on Facebook video posts.',
+    };
+  }
+
+  const options: Record<string, unknown> = {};
+  if (hasVideo) {
+    options.videoType = videoType;
+    if (videoTitle) options.title = videoTitle;
+    if (videoAiGenerated) options.isAiGenerated = true;
+  } else {
+    if (link) options.link = link;
+    if (tagCheck.placeId) options.placeId = tagCheck.placeId;
+    if (tagCheck.tags.length > 0) options.facebookTags = tagCheck.tags;
   }
 
   return submitPost({
@@ -671,8 +932,261 @@ export async function publishFacebook(formData: FormData): Promise<PublishResult
     mode,
     scheduledFor: mode === 'time' ? scheduledIso : undefined,
     timezone: mode === 'time' ? timezone : undefined,
-    options: link ? { link } : {},
+    options,
     mediaAssetIds,
+    hasVideo,
+  });
+}
+
+/**
+ * Instagram composer: caption + 1–10 JPEG images. One image is a feed photo;
+ * two or more become a carousel. Posts now or via Relay's scheduler.
+ */
+export async function publishInstagram(formData: FormData): Promise<PublishResult> {
+  const content = String(formData.get('content') ?? '').trim();
+  const accountIds = formData.getAll('accountIds').map(String).filter(Boolean);
+  const modeRaw = String(formData.get('mode') ?? 'now');
+  const mode: PostMode = modeRaw === 'time' ? 'time' : 'now';
+  const scheduledFor = String(formData.get('scheduledFor') ?? '') || undefined;
+  const timezone = String(formData.get('timezone') ?? '') || undefined;
+
+  if (accountIds.length === 0) {
+    return { ok: false, message: 'Select at least one Instagram account.' };
+  }
+  if ([...content].length > INSTAGRAM_CAPTION_LIMIT) {
+    return {
+      ok: false,
+      message: `Instagram captions are limited to ${INSTAGRAM_CAPTION_LIMIT} characters.`,
+    };
+  }
+
+  let scheduledIso = scheduledFor;
+  if (mode === 'time') {
+    if (!scheduledFor || !timezone) {
+      return { ok: false, message: 'Scheduled posts need both a date and a timezone.' };
+    }
+    const converted = zonedDateTimeToUtc(scheduledFor, timezone);
+    if (!converted) {
+      return {
+        ok: false,
+        message: 'Enter a valid schedule date/time and timezone (for example Asia/Kolkata).',
+      };
+    }
+    if (new Date(converted).getTime() <= Date.now()) {
+      return { ok: false, message: 'The scheduled time must be in the future.' };
+    }
+    scheduledIso = converted;
+  }
+
+  const imageFiles = formData
+    .getAll('image')
+    .filter((value): value is File => value instanceof File && value.size > 0);
+  const videoFiles = formData
+    .getAll('video')
+    .filter((value): value is File => value instanceof File && value.size > 0);
+  if (imageFiles.length > 0 && videoFiles.length > 0) {
+    return {
+      ok: false,
+      message: 'Attach either images/carousel or one Reel video, not both.',
+    };
+  }
+  if (videoFiles.length > 1) {
+    return { ok: false, message: 'Attach one MP4 or MOV video per Instagram Reel.' };
+  }
+
+  let mediaAssetIds: string[] = [];
+  let hasVideo = false;
+  try {
+    if (videoFiles.length === 1) {
+      const video = videoFiles[0]!;
+      const type = (video.type || '').toLowerCase();
+      if (type !== 'video/mp4' && type !== 'video/quicktime') {
+        return { ok: false, message: 'Instagram Reels accept MP4 or MOV video only.' };
+      }
+      if (video.size > INSTAGRAM_VIDEO_BYTES) {
+        return {
+          ok: false,
+          message: 'Instagram Reels videos must be 50 MB or smaller for this POC.',
+        };
+      }
+      mediaAssetIds = await storeFormVideo(formData);
+      hasVideo = true;
+    } else {
+      mediaAssetIds = await storeFormMedia(formData, 'instagram');
+    }
+  } catch (error) {
+    return failure(error);
+  }
+  if (mediaAssetIds.length === 0) {
+    return {
+      ok: false,
+      message: 'Instagram needs at least one JPEG image or one MP4/MOV Reel video.',
+    };
+  }
+  if (!hasVideo && mediaAssetIds.length > INSTAGRAM_MAX_IMAGES) {
+    return {
+      ok: false,
+      message: `Instagram supports up to ${INSTAGRAM_MAX_IMAGES} images per post.`,
+    };
+  }
+
+  return submitPost({
+    content,
+    accountIds,
+    mode,
+    scheduledFor: mode === 'time' ? scheduledIso : undefined,
+    timezone: mode === 'time' ? timezone : undefined,
+    options: {},
+    mediaAssetIds,
+    hasVideo,
+  });
+}
+
+/** Threads composer: text + ordered images (carousel) or one MP4/MOV video. */
+export async function publishThreads(formData: FormData): Promise<PublishResult> {
+  const content = String(formData.get('content') ?? '').trim();
+  const accountIds = formData.getAll('accountIds').map(String).filter(Boolean);
+  const modeRaw = String(formData.get('mode') ?? 'now');
+  const mode: PostMode =
+    modeRaw === 'time' ? 'time' : modeRaw === 'draft' ? 'draft' : 'now';
+  const scheduledFor = String(formData.get('scheduledFor') ?? '') || undefined;
+  const timezone = String(formData.get('timezone') ?? '') || undefined;
+
+  if (accountIds.length === 0) {
+    return { ok: false, message: 'Select at least one Threads profile.' };
+  }
+  if ([...content].length > THREADS_TEXT_LIMIT) {
+    return {
+      ok: false,
+      message: `Threads posts are limited to ${THREADS_TEXT_LIMIT} characters.`,
+    };
+  }
+
+  let scheduledIso = scheduledFor;
+  if (mode === 'time') {
+    if (!scheduledFor || !timezone) {
+      return { ok: false, message: 'Scheduled posts need both a date and a timezone.' };
+    }
+    const converted = zonedDateTimeToUtc(scheduledFor, timezone);
+    if (!converted) {
+      return {
+        ok: false,
+        message: 'Enter a valid schedule date/time and timezone (for example Asia/Kolkata).',
+      };
+    }
+    if (new Date(converted).getTime() <= Date.now()) {
+      return { ok: false, message: 'The scheduled time must be in the future.' };
+    }
+    scheduledIso = converted;
+  }
+
+  const files = formData
+    .getAll('media')
+    .filter((value): value is File => value instanceof File && value.size > 0);
+  if (files.length > THREADS_MAX_MEDIA) {
+    return {
+      ok: false,
+      message: `Threads allows up to ${THREADS_MAX_MEDIA} media items per post.`,
+    };
+  }
+  if (files.length === 0 && !content) {
+    return { ok: false, message: 'Threads needs text or media to publish.' };
+  }
+  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_TOTAL_MEDIA_BYTES) {
+    return { ok: false, message: 'Threads attachments can total at most 50 MB for this POC.' };
+  }
+
+  let videoCount = 0;
+  for (const file of files) {
+    const type = (file.type || '').toLowerCase();
+    const name = file.name.toLowerCase();
+    const isImage =
+      type === 'image/jpeg' ||
+      type === 'image/jpg' ||
+      type === 'image/png' ||
+      (!type && /\.(jpe?g|png)$/.test(name));
+    const isVideo =
+      type === 'video/mp4' ||
+      type === 'video/quicktime' ||
+      (!type && /\.(mp4|mov)$/.test(name));
+    if (!isImage && !isVideo) {
+      return {
+        ok: false,
+        message: 'Threads accepts JPEG/PNG images or MP4/MOV video only (no PDFs).',
+      };
+    }
+    if (isImage && file.size > THREADS_IMAGE_BYTES) {
+      return { ok: false, message: 'Threads images must be 8 MB or smaller.' };
+    }
+    if (isVideo) {
+      videoCount += 1;
+      if (file.size > THREADS_VIDEO_BYTES) {
+        return { ok: false, message: 'Threads videos must be 50 MB or smaller for this POC.' };
+      }
+    }
+  }
+  if (videoCount > 1) {
+    return { ok: false, message: 'Threads supports one video per post in Relay.' };
+  }
+  if (videoCount === 1 && files.length > 1) {
+    return {
+      ok: false,
+      message: 'Threads carousels support images only in Relay; attach one video by itself.',
+    };
+  }
+
+  let mediaAssetIds: string[] = [];
+  try {
+    const session = await requireSession();
+    for (const file of files) {
+      const type = (file.type || '').toLowerCase();
+      const name = file.name.toLowerCase();
+      const isVideo =
+        type === 'video/mp4' ||
+        type === 'video/quicktime' ||
+        (!type && /\.(mp4|mov)$/.test(name));
+      const bytes = Buffer.from(await file.arrayBuffer());
+      if (isVideo) {
+        const normalizedType =
+          type === 'video/mp4' || type === 'video/quicktime'
+            ? type
+            : name.endsWith('.mov')
+              ? 'video/quicktime'
+              : 'video/mp4';
+        const asset = await storeVideoUpload({
+          tenantId: session.scope.tenantId,
+          profileId: session.profileId ?? null,
+          filename: file.name,
+          contentType: normalizedType,
+          bytes,
+        });
+        mediaAssetIds.push(asset.id);
+      } else {
+        const normalizedType =
+          type === 'image/png' || name.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        const asset = await storeUpload({
+          tenantId: session.scope.tenantId,
+          profileId: session.profileId ?? null,
+          filename: file.name,
+          contentType: normalizedType,
+          bytes,
+        });
+        mediaAssetIds.push(asset.id);
+      }
+    }
+  } catch (error) {
+    return failure(error);
+  }
+
+  return submitPost({
+    content,
+    accountIds,
+    mode,
+    scheduledFor: mode === 'time' ? scheduledIso : undefined,
+    timezone: mode === 'time' ? timezone : undefined,
+    options: {},
+    mediaAssetIds,
+    hasVideo: videoCount > 0,
   });
 }
 
